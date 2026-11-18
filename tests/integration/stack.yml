@@ -4,7 +4,7 @@
 # Run after playbook.yml, against XO with the pool already connected:
 #   XO_URL=... XO_USERNAME=... XO_PASSWORD=... XO_VALIDATE_CERTS=false \
 #   ansible-playbook tests/integration/stack.yml -e xo_vm=<name of a running VM with guest tools, e.g. XOA> \
-#     -e xo_vm_network=<CIDR of its address>
+#     -e xo_vm_network=<CIDR of its address> [-e boot_iso=<live ISO VDI name>, so test VMs keep running]
 - name: vates.xo stacked features
   hosts: localhost
   gather_facts: false
@@ -13,6 +13,7 @@
     vm_a: "{{ prefix }}-a"
     vm_b: "{{ prefix }}-b"
     vm_c: "{{ prefix }}-c"
+    vm_pxe: "{{ prefix }}-pxe"
   tasks:
     - name: Facts
       vates.xo.info: {type: "{{ item }}", fields: 'id,name_label,$pool,uuid'}
@@ -32,7 +33,7 @@
 
     - name: Unblock leftovers of a previous run (fails when they do not exist)
       vates.xo.vm: {name: "{{ item }}", blocked_operations: []}
-      loop: &test_vms ["{{ vm_a }}", "{{ vm_b }}", "{{ vm_c }}", "{{ vm_a }}-boot", "{{ vm_a }}-cloud"]
+      loop: &test_vms ["{{ vm_a }}", "{{ vm_b }}", "{{ vm_c }}", "{{ vm_pxe }}", "{{ vm_a }}-boot", "{{ vm_a }}-cloud"]
       ignore_errors: true
     - name: Remove leftovers
       vates.xo.vm: {name: "{{ item }}", state: absent}
@@ -91,18 +92,29 @@
         that:
           - "r is failed and 'force: true' in r.msg"
 
-    - name: Network (PXE) install on a template without disks
+    - name: Network (PXE) install on a template without disks (never started)
       vates.xo.vm:
-        name: "{{ vm_b }}"
+        name: "{{ vm_pxe }}"
         template: Other install media
-        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
+        boot_firmware: bios
         install_network: true
         memory: 512MiB
-        disks: [{name: "{{ vm_b }}-root", size: 1GiB, sr: "{{ sr_name }}"}]
+        disks: [{name: "{{ vm_pxe }}-root", size: 1GiB, sr: "{{ sr_name }}"}]
       register: r
     - ansible.builtin.assert:
         that:
           - "r is changed"
+          - "r.vm.boot.order is match('^n')"
+
+    - name: VM for settings and power cycling
+      vates.xo.vm:
+        name: "{{ vm_b }}"
+        template: Other install media
+        boot_firmware: bios
+        # a VM with nothing to boot powers itself off after ~40 s: boot a live ISO when one is given
+        install_iso: "{{ boot_iso | default(omit) }}"
+        memory: 512MiB
+        disks: [{name: "{{ vm_b }}-root", size: 1GiB, sr: "{{ sr_name }}"}]
 
     - name: Template disk resized by userdevice
       vates.xo.vm:
@@ -231,7 +243,9 @@
       vates.xo.vm:
         name: "{{ vm_a }}-boot"
         template: Other install media
-        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
+        boot_firmware: bios
+        # a VM with nothing to boot powers itself off after ~40 s: boot a live ISO when one is given
+        install_iso: "{{ boot_iso | default(omit) }}"
         memory: 512MiB
         cpus: 2
         cores_per_socket: 2
