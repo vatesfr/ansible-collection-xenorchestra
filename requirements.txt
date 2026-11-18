@@ -1,0 +1,2 @@
+# ponytail: not on PyPI yet, install from git until a python-v* tag is released
+xenorchestra-python-sdk @ git+https://github.com/vatesfr/xenorchestra-generated-sdk.git#subdirectory=sdk/python
