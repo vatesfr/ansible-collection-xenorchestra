@@ -6,7 +6,8 @@ import json
 
 from ansible_collections.vates.xo.plugins.modules import vm
 
-TEMPLATE = {'id': 'pool1-tpl', 'uuid': 'tpl', 'name_label': 'Debian 12 Cloud', '$pool': 'pool1'}
+TEMPLATE = {'id': 'pool1-tpl', 'uuid': 'tpl', 'name_label': 'Debian 12 Cloud', '$pool': 'pool1', '$VBDs': [],
+            'template_info': {'disks': [{'device': '0', 'size': 10 * 2 ** 30}]}}  # a default template
 VM = {'id': 'v1', 'name_label': 'web', 'power_state': 'Running', 'CPUs': {'number': 2},
       'memory': {'dynamic': [2 ** 30, 2 ** 30], 'size': 2 ** 30 - 4096}, 'tags': []}
 
@@ -36,7 +37,8 @@ def test_create_with_cloud_init(xo_requests, run_module):
     assert json.loads(body['cloud_config'].split('\n', 1)[1]) == {'hostname': 'web'}
     assert json.loads(body['network_config']) == {'version': 2}
     assert body['boot'] is True and body['destroy_cloud_config_vdi'] is True
-    assert 'vifs' not in body and 'vdis' not in body
+    assert 'vifs' not in body
+    assert body['vdis'] == [{'userdevice': '0', 'size': 10 * 2 ** 30}]  # described disk created, like the web UI
 
 
 def test_destroy_drive_needs_boot(xo_requests, run_module):
@@ -137,7 +139,8 @@ def test_settings_update_and_idempotence(xo_requests, run_module):
                 blocked_operations=['destroy'], xenstore_data={'role': 'db'}, affinity_host='')
     r = run_module(vm, **args)
     assert r['changed']
-    body = patches[0]
+    assert patches[0] == {'coresPerSocket': 2}  # alone first, see patch_vm
+    body = dict(patches[0], **patches[1])
     assert body['coresPerSocket'] == 2 and body['vga'] == 'std' and body['videoram'] == 8 and body['startDelay'] == 10
     assert body['blockedOperations'] == {'destroy': True, 'migrate_send': None}
     assert body['xenStoreData'] == {'role': 'db', 'old': None}  # XO prefixes vm-data/ itself
@@ -287,3 +290,32 @@ def test_blocking_start_while_power_cycling_is_refused(xo_requests, run_module):
     xo_requests(request)
     r = run_module(vm, name='web', cpus=4, blocked_operations=['start'], allow_power_cycling=True)
     assert r['failed'] and 'halted' in r['msg'] and not [c for c in calls if c[0] in ('POST', 'PATCH')]
+
+
+def test_cores_per_socket_is_patched_alone_before_other_platform_settings(xo_requests, run_module):
+    request, patches = settings_xo(dict(SETTINGS_VM))
+    xo_requests(request)
+    r = run_module(vm, name='web', cpus=2, cores_per_socket=2, vga='std', videoram=8)
+    assert r['changed']
+    assert patches[0] == {'coresPerSocket': 2}
+    assert 'coresPerSocket' not in patches[1] and patches[1]['vga'] == 'std' and patches[1]['videoram'] == 8
+
+
+def test_cloud_init_without_any_disk_fails_early(xo_requests, run_module):
+    calls = []
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        calls.append(method)
+        diskless = dict(TEMPLATE, template_info={'disks': []}, name_label='Other install media')
+        return {'/vms': [], '/vm-templates': [diskless]}.get(path, VM)
+    xo_requests(request)
+    r = run_module(vm, name='web', template='Other install media', cloud_config={'hostname': 'web'})
+    assert r['failed'] and 'needs a disk' in r['msg'] and 'POST' not in calls
+
+
+def test_xenstore_keys_written_by_xapi_are_left_alone(xo_requests, run_module):
+    state = dict(SETTINGS_VM, xenStoreData={'vm-data/role': 'web', 'vm-data/mmio-hole-size': '268435456'})
+    request, patches = settings_xo(state)
+    xo_requests(request)
+    r = run_module(vm, name='web', xenstore_data={'role': 'web'})
+    assert r['changed'] is False and patches == []

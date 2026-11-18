@@ -93,7 +93,8 @@ options:
   xenstore_data:
     description:
       - Keys under C(vm-data/) in the VM xenstore, readable by the guest (C(xenstore-read vm-data/key)).
-        Give keys without the C(vm-data/) prefix. The dict replaces the current C(vm-data/) keys.
+        Give keys without the C(vm-data/) prefix. The dict replaces the current C(vm-data/) keys, except
+        C(mmio-hole-size) that XAPI writes itself.
     type: dict
   boot_firmware:
     description: Firmware at creation.
@@ -103,6 +104,8 @@ options:
     description:
       - Disks at creation, ignored when the VM exists (use M(vates.xo.vm_disk) then).
       - Without O(disks[].userdevice), a new disk is added and template disks are kept.
+      - Default templates only describe their disks (for example a 10 GiB system disk), they are created too,
+        like in the XO web UI.
       - With O(disks[].userdevice), the template disk at that position is resized, renamed, moved to O(disks[].sr)
         or removed (O(disks[].state=absent)).
     type: list
@@ -253,7 +256,7 @@ power_cycled:
 
 import json
 
-from ansible_collections.vates.xo.plugins.module_utils.xo import POWER_STATES, XOError, XOModule, changes as get_changes, is_uuid, size
+from ansible_collections.vates.xo.plugins.module_utils.xo import POWER_STATES, XOError, XOModule, changes as get_changes, is_uuid, normalize_mac, size
 
 
 def main():
@@ -331,6 +334,11 @@ def main():
             raise XOError('template %s not found' % p['template'])
         pool = xo.resolve('pools', p['pool']) if p['pool'] else template['$pool']
         wanted = settings()  # validates before anything is created
+        vdis = [vdi_spec(d, xo) for d in p['disks'] or []] + template_disks(template, p['disks'] or [])
+        if p['cloud_config'] is not None and not template_has_disk(template, xo) \
+                and not any('destroy' not in v for v in vdis):
+            raise XOError('cloud-init needs a disk to hold its config drive and the VM would have none: add one '
+                          'with disks')
         check_display(template, wanted)
         # the guest must boot with these, so the VM is started only once they are set
         boot_settings = [k for k in BOOT_SETTINGS if wanted.get(k) is not None]
@@ -354,10 +362,10 @@ def main():
             network_config=render_cloud_init(p['network_config']),
             boot=(p['boot'] and not start_later) or None,
             destroy_cloud_config_vdi=p['destroy_cloud_config_drive'] or None,
-            vdis=[vdi_spec(d, xo) for d in p['disks'] or []] or None,
+            vdis=vdis or None,
             clone={'fast': True, 'full': False}.get(p['clone_type']),
             install=install_spec(p, xo),
-            vifs=[strip_none(dict(network=xo.resolve('networks', n['network']), mac=n['mac']))
+            vifs=[strip_none(dict(network=xo.resolve('networks', n['network']), mac=normalize_mac(n['mac'])))
                   for n in p['networks'] or []] or None,
         )
         body = strip_none(body)
@@ -370,7 +378,7 @@ def main():
         # create_vm does not take tags, topology, display, blocked operations nor xenstore data
         changes = get_changes(props(vm), wanted)
         if changes:
-            vm = xo.patch('vms', vm_id, patch_body(changes, props(vm)), props, expect=changes)
+            vm = patch_vm(xo, vm_id, patch_body(changes, props(vm)), expect=changes)
         if start_later:
             xo.action('/vms/%s/actions/start' % vm_id)
             vm = wait_power(vm_id, 'Running')
@@ -419,7 +427,7 @@ def main():
                 xo.action('/vms/%s/actions/%s' % (vm['id'], stop), sync=stop == 'hard_shutdown')
                 wait_power(vm['id'], 'Halted')
             try:
-                vm = xo.patch('vms', vm['id'], patch_body(changes, current), props, expect=changes)
+                vm = patch_vm(xo, vm['id'], patch_body(changes, current), expect=changes)
             except XOError as e:
                 if not reasons:
                     raise
@@ -445,6 +453,26 @@ def main():
         return vm
 
     module.run(run)
+
+
+def template_disks(template, disks):
+    """Disks a default template describes (template_info.disks) but does not have yet.
+
+    create_vm only creates those listed in vdis, the web UI sends them all: do the same unless the user already
+    addresses that userdevice.
+    """
+    if template.get('$VBDs'):
+        return []
+    given = set(d['userdevice'] for d in disks if d['userdevice'] is not None)
+    return [dict(userdevice=str(d['device']), size=d['size'])
+            for d in (template.get('template_info') or {}).get('disks', []) if str(d['device']) not in given]
+
+
+def template_has_disk(template, xo):
+    for vbd_id in template.get('$VBDs') or []:
+        if not xo.get('/vbds/' + vbd_id).get('is_cd_drive'):
+            return True
+    return False
 
 
 def vdi_spec(disk, xo):
@@ -506,6 +534,25 @@ def check_display(vm, settings):
         raise XOError('%s only apply to HVM guests, this one is %s' % (' and '.join(asked), vm['virtualizationMode']))
 
 
+# vm-data keys XAPI writes itself (at VM start), never managed by xenstore_data
+XENSTORE_RESERVED = ('mmio-hole-size',)
+
+# settings XO stores in the VM platform map
+PLATFORM_SETTINGS = ('vga', 'videoram', 'secureBoot')
+
+
+def patch_vm(xo, vm_id, body, expect):
+    """PATCH /vms/{id}, cores per socket on its own first when other platform settings change too.
+
+    XO sets cores-per-socket by rewriting the whole platform map (VM.set_platform) while the other setters run in
+    parallel, so the vga/videoram/secure boot of the same PATCH are lost.
+    """
+    body = dict(body)
+    if 'coresPerSocket' in body and any(k in body for k in PLATFORM_SETTINGS):
+        xo.request('PATCH', '/vms/' + vm_id, body=dict(coresPerSocket=body.pop('coresPerSocket')))
+    return xo.patch('vms', vm_id, body, props, expect=expect)
+
+
 def patch_body(changes, current):
     """PATCH /vms body: blocked operations and xenstore keys absent from the wanted state are removed (null)."""
     body = dict(changes)
@@ -536,7 +583,8 @@ def props(vm):
         videoram=vm.get('videoram'),
         startDelay=vm.get('startDelay'),
         blockedOperations=sorted(vm.get('blockedOperations') or {}),
-        xenStoreData=dict((k[len('vm-data/'):], v) for k, v in xenstore.items() if k.startswith('vm-data/')),
+        xenStoreData=dict((k[len('vm-data/'):], v) for k, v in xenstore.items()
+                          if k.startswith('vm-data/') and k[len('vm-data/'):] not in XENSTORE_RESERVED),
     )
 
 

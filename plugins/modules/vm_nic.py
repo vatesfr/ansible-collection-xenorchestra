@@ -64,7 +64,7 @@ vif:
   type: dict
 '''
 
-from ansible_collections.vates.xo.plugins.module_utils.xo import XOError, XOModule, changes as get_changes
+from ansible_collections.vates.xo.plugins.module_utils.xo import XOError, XOModule, changes as get_changes, normalize_mac
 
 
 def main():
@@ -120,16 +120,6 @@ def main():
         module.exit_json(changed=True, vif=vif, changes=changes, diff=diff)
 
     module.run(run)
-
-
-def normalize_mac(mac):
-    """aa:bb:cc:dd:ee:ff from AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff or aabbccddeeff."""
-    if not mac:
-        return None
-    digits = ''.join(c for c in mac.lower() if c in '0123456789abcdef')
-    if len(digits) != 12:
-        raise XOError('invalid MAC address %r' % mac)
-    return ':'.join(digits[i:i + 2] for i in range(0, 12, 2))
 
 
 if __name__ == '__main__':

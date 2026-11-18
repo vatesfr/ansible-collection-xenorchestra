@@ -56,6 +56,12 @@ vdi:
   description: The VDI.
   returned: state=present
   type: dict
+attached:
+  description:
+    - For a disk added to a running VM, whether it was hot-plugged. V(false) means the guest has no PV drivers,
+      the disk is connected at the next boot. V(null) when the VM is not running.
+  returned: when a disk is created
+  type: bool
 '''
 
 from ansible_collections.vates.xo.plugins.module_utils.xo import XOError, XOModule, size as to_bytes
@@ -111,8 +117,21 @@ def main():
         if module.check_mode:
             module.exit_json(changed=True)
         vdi_id = xo.request('POST', '/vdis', body=dict(srId=sr, virtual_size=size, name_label=p['name']))['id']
-        xo.request('POST', '/vbds', body=dict(VM=vm['id'], VDI=vdi_id, bootable=p['bootable'], mode='RW', type='Disk'))
-        module.exit_json(changed=True, vdi=xo.get('/vdis/' + vdi_id))
+        # POST /vdis answers before XO's object cache knows the VDI, POST /vbds would not find it
+        if not xo.wait(lambda: xo.get('/vdis/' + vdi_id, ok_404=True), timeout=30, delay=1):
+            raise XOError('VDI %s created but not visible in XO after 30s' % vdi_id)
+        vbd = dict(VM=vm['id'], VDI=vdi_id, bootable=p['bootable'], mode='RW', type='Disk')
+        vbd_id = xo.request('POST', '/vbds', body=vbd)['id']
+        attached = None
+        if vm['power_state'] == 'Running':
+            # XO creates the VBD then tries a hot-plug and only logs it when XAPI refuses (no PV drivers)
+            def plugged():
+                return (xo.get('/vbds/' + vbd_id, ok_404=True) or {}).get('attached')
+            attached = bool(xo.wait(plugged, timeout=15, delay=1))
+            if not attached:
+                module.warn('disk %r is attached to the VM but could not be hot-plugged (the guest needs its PV '
+                            'drivers), it will be connected at the next boot' % p['name'])
+        module.exit_json(changed=True, vdi=xo.get('/vdis/' + vdi_id), attached=attached)
 
     module.run(run)
 

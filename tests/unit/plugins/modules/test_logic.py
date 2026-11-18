@@ -11,7 +11,7 @@ from ansible_collections.vates.xo.plugins.modules.acl_role import privilege_plan
 from ansible_collections.vates.xo.plugins.modules.vm import render_cloud_init
 import ipaddress
 
-from ansible_collections.vates.xo.plugins.modules.vm_nic import normalize_mac
+from ansible_collections.vates.xo.plugins.module_utils.xo import normalize_mac
 from ansible_collections.vates.xo.plugins.modules.vm_powerstate import pick_ip, vm_in
 
 
