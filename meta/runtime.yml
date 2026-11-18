@@ -13,3 +13,7 @@ action_groups:
     - sr
     - user
     - vm
+    - vm_disk
+    - vm_nic
+    - vm_powerstate
+    - vm_snapshot
