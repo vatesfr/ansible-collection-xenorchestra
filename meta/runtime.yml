@@ -12,3 +12,4 @@ action_groups:
     - server
     - sr
     - user
+    - vm
