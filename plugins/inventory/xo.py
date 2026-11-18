@@ -136,7 +136,7 @@ class InventoryModule(BaseInventoryPlugin, Constructable, Cacheable):
             for k, v in hostvars.items():
                 self.inventory.set_variable(name, k, v)
 
-            groups = ['xo_' + hostvars['xo_power_state']] + ['xo_tag_' + safe(t) for t in hostvars['xo_tags']]
+            groups = ['xo_' + hostvars['xo_power_state']] + ['xo_tag_' + safe(t) for t in hostvars['xo_tags'] if t]
             if hostvars['xo_pool']:
                 groups.append('xo_pool_' + safe(hostvars['xo_pool']))
             if hostvars['xo_host']:
