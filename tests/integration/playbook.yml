@@ -2,7 +2,8 @@
 # End-to-end test against a real XO + XCP-ng host.
 #   XO_URL=... XO_USERNAME=... XO_PASSWORD=... XO_VALIDATE_CERTS=false \
 #   ansible-playbook tests/integration/playbook.yml -e xcp_host=<ip> -e xcp_password=<root password>
-# Optional: -e spare_disk=/dev/nvme1n1 to test SR creation on an unused disk.
+# Optional: -e spare_disk=/dev/nvme1n1 to test SR creation on an unused disk,
+#           -e boot_iso=<name of a live ISO VDI> so the test VM keeps running (without OS it powers off).
 - name: vates.xo integration
   hosts: localhost
   gather_facts: false
@@ -95,7 +96,9 @@
       vates.xo.vm: &vm
         name: "{{ vm_name }}"
         template: "{{ template }}"
-        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
+        boot_firmware: bios
+        # a VM with nothing to boot powers itself off after ~40 s: boot a live ISO when one is given
+        install_iso: "{{ boot_iso | default(omit) }}"
         cpus: 1
         memory: 512MiB
         tags: [ci]
@@ -191,14 +194,15 @@
         that:
           - "r is not changed"
 
-    - name: Hot-plug a disk while running (no OS, so no PV drivers)
+    - name: Hot-plug a disk while running
       vates.xo.vm_disk: {vm: "{{ vm_name }}", name: hotplug, size: 1GiB, sr: "{{ sr_name }}"}
       register: r
-    - name: Without PV drivers the disk is not hot-plugged and the module says so
+    - name: Hot-plugged (live ISO with Xen drivers), or not and the module says so (no OS)
       ansible.builtin.assert:
         that:
-          - "r.attached is false"
-          - "r.warnings | default([]) | select('search', 'hot-plugged') | list | length == 1"
+          - "r.attached is boolean"
+          - "r.attached or (r.warnings | default([]) | select('search', 'hot-plugged') | list | length == 1)"
+          - "(boot_iso is defined) == r.attached"
     - name: Remove the hot-plugged disk
       vates.xo.vm_disk: {vm: "{{ vm_name }}", name: hotplug, state: absent}
       register: r2
