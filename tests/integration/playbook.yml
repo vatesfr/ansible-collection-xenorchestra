@@ -9,6 +9,8 @@
   vars:
     vm_name: ansible-xo-test
     net_name: ansible-xo-internal
+    # test VMs have no OS: on the provider network their BIOS would PXE boot whatever answers there
+    net2_name: ansible-xo-internal2
   tasks:
     - name: Connect the pool
       vates.xo.server:
@@ -52,7 +54,7 @@
       vates.xo.vm: {name: "{{ vm_name }}", state: absent}
     - name: Remove leftover networks
       vates.xo.network: {name: "{{ item }}", state: absent}
-      loop: ["{{ net_name }}", ansible-xo-vlan]
+      loop: ["{{ net_name }}", "{{ net2_name }}", ansible-xo-vlan]
     - name: Remove leftover SR
       vates.xo.sr: {name: ansible-xo-sr, state: absent}
     - name: Remove leftover group
@@ -93,6 +95,7 @@
       vates.xo.vm: &vm
         name: "{{ vm_name }}"
         template: "{{ template }}"
+        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
         cpus: 1
         memory: 512MiB
         tags: [ci]
@@ -150,8 +153,11 @@
         that: [r is changed, r2 is changed, r2.vdi.size == 2147483648, r3 is not changed, r4 is failed]
 
     # --- nics
-    - name: Second NIC on the pool management network
-      vates.xo.vm_nic: {vm: "{{ vm_name }}", network: "{{ (facts.results[2].objects | rejectattr('name_label', 'equalto', net_name) | first).id }}"}
+    - name: Second internal network
+      vates.xo.network: {name: "{{ net2_name }}"}
+      register: net2
+    - name: Second NIC, on the second internal network
+      vates.xo.vm_nic: {vm: "{{ vm_name }}", network: "{{ net2.network.id }}"}
       register: r
     - name: Lock it
       vates.xo.vm_nic: {vm: "{{ vm_name }}", network: "{{ r.vif['$network'] }}", locking_mode: disabled}
@@ -185,9 +191,14 @@
         that:
           - "r is not changed"
 
-    - name: Hot-plug a disk and a NIC while running
+    - name: Hot-plug a disk while running (no OS, so no PV drivers)
       vates.xo.vm_disk: {vm: "{{ vm_name }}", name: hotplug, size: 1GiB, sr: "{{ sr_name }}"}
       register: r
+    - name: Without PV drivers the disk is not hot-plugged and the module says so
+      ansible.builtin.assert:
+        that:
+          - "r.attached is false"
+          - "r.warnings | default([]) | select('search', 'hot-plugged') | list | length == 1"
     - name: Remove the hot-plugged disk
       vates.xo.vm_disk: {vm: "{{ vm_name }}", name: hotplug, state: absent}
       register: r2
@@ -350,7 +361,8 @@
       vates.xo.vm: {name: "{{ vm_name }}", state: absent}
       register: r2
     - name: Delete internal network
-      vates.xo.network: {name: "{{ net_name }}", state: absent}
+      vates.xo.network: {name: "{{ item }}", state: absent}
+      loop: ["{{ net_name }}", "{{ net2_name }}"]
     - ansible.builtin.assert:
         that:
           - "r is changed"
