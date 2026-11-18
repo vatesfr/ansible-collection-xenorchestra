@@ -214,6 +214,16 @@ def task_error(task):
     return '%s %s' % (message, json.dumps(data, sort_keys=True)) if data else message
 
 
+def normalize_mac(mac):
+    """aa:bb:cc:dd:ee:ff from AA-BB-CC-DD-EE-FF, aabb.ccdd.eeff or aabbccddeeff."""
+    if not mac:
+        return None
+    digits = ''.join(c for c in mac.lower() if c in '0123456789abcdef')
+    if len(digits) != 12:
+        raise XOError('invalid MAC address %r' % mac)
+    return ':'.join(digits[i:i + 2] for i in range(0, 12, 2))
+
+
 def size(value):
     """Bytes from an int or a string such as 4GiB, 4GB or 4G (all binary, like XO)."""
     if value is None:
