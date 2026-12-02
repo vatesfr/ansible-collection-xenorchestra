@@ -8,6 +8,7 @@ action_groups:
     - group
     - host
     - info
+    - iso
     - network
     - pool
     - server
