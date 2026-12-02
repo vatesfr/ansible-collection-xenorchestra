@@ -70,13 +70,15 @@ sequenceDiagram
 | `vm_disk`, `vm_nic` | `POST /vdis`, `POST /vbds`, `POST /vifs`, `DELETE` | plain | seconds |
 | `network` | `create_network`, `create_bonded_network`, `create_internal_network` | sync | seconds |
 | `sr` | `forget` | sync | seconds |
+| `iso` | **`import_vdi_from_url`** (XO downloads the ISO) | **async** | seconds to minutes, raise `timeout` |
 | `sr` | `POST /srs`, `DELETE /srs/{id}` | plain | seconds to minutes (iSCSI/HBA) |
-| `host` | `enable`, `disable` without evacuation, `restart_toolstack` | sync | seconds |
+| `host` | `enable`, `disable` without evacuation, `restart_toolstack`, `move_management_ip` | sync | seconds |
 | `host` | **`disable` with `evacuate`, `clean_reboot`, `clean_shutdown`** (evacuate first) | **async** | minutes |
 | `pool` | **`rolling_update`, `rolling_reboot`** | **async** | minutes to hours, raise `timeout` |
 | `server` | `connect` | sync | seconds |
 | `backup_repository` | `forget` | sync | instant |
 | `user`, `group`, `acl_role` | `POST`, `PATCH`, `DELETE`, `PUT` membership | plain | instant |
+| `backup_job` | `POST`, `PATCH`, `DELETE` of `/backup-jobs` and `/schedules` | plain | instant |
 | `info`, inventory, lookups | `GET` | plain | instant |
 
 Plain endpoints that can be long (`POST /srs` on a big LUN, `DELETE /srs`, `DELETE /vms` with many disks) have

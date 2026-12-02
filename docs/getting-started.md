@@ -19,7 +19,8 @@ flowchart LR
 ## What you need
 
 - **Xen Orchestra** (XOA or XO from sources) with its REST API (`/rest/v0`), managing an XCP-ng pool.
-  The collection is tested against REST 0.41.1 on XCP-ng 8.3.
+  XO 6.11 or later (REST API 0.43) is needed for backup jobs, ISO import and the host management interface; the
+  rest also works with REST API 0.41. The collection is tested on XCP-ng 8.3.
 - **The Ansible controller** (where `ansible-playbook` runs): ansible-core 2.16 or later, Python 3.10 or later.
   Modules talk to XO from the controller, nothing is installed on the hypervisors or the guests.
 - **A template** to clone. To get the VM address back, the template needs the guest tools
@@ -190,6 +191,24 @@ keyed_groups:
 ```sh
 ansible-inventory -i xo.yml --graph     # groups xo_running, xo_tag_web, xo_pool_<pool>, os_debian...
 ansible -i xo.yml xo_tag_web -m ping    # ansible_host is the guest address reported by the tools
+```
+
+## Back up the VM
+
+With XO 6.11 or later and an XO admin account, a nightly incremental backup of every VM tagged `web`, keeping 7:
+
+```yaml
+    - vates.xo.backup_repository:
+        name: nas
+        location: nfs://nas.example.org:/export/xo
+    - vates.xo.backup_job:
+        name: web nightly
+        mode: delta
+        vms: {type: VM, tags: {__and: [[web]]}}   # smart mode: every VM with the tag, now and later
+        remotes: [nas]
+        settings: {reportWhen: failure}
+        schedules:
+          - {name: nightly, cron: 0 2 * * *, timezone: Europe/Paris, settings: {exportRetention: 7}}
 ```
 
 ## Next steps

@@ -71,6 +71,8 @@ flowchart LR
 | `vmware.vmware.esxi_maintenance_mode`, `vmware_host_powerstate` | `vates.xo.host` | `state: disabled / enabled / rebooted / halted`, `evacuate` |
 | `vmware_portgroup`, `vmware_dvs_portgroup`, `vmware_vswitch` | `vates.xo.network` | VLAN (`vlan` + `pif`), bond (`bond_pifs`) or internal network |
 | `vmware_datastore`, `vmware_host_datastore` | `vates.xo.sr` | Created from the driver `type` and its `device_config` |
+| `vsphere_copy` (ISO to a datastore) | `vates.xo.iso` | XO downloads the ISO from an HTTP(S) URL into an ISO SR (XO 6.11+) |
+| `hardware.nested_virt` of `vmware_guest` | `nested_virt` of `vates.xo.vm` | XCP-ng 8.3 |
 | `vmware_local_user_manager` | `vates.xo.user`, `vates.xo.group` | XO users and groups |
 | `vmware_local_role_manager`, `vmware_object_role_permission` | `vates.xo.acl_role` | RBAC roles: privileges, users and groups |
 | `vmware.vmware.vms` inventory | `vates.xo.xo` inventory | Groups by power state, pool, host and tag; `ansible_host` is the guest address |
@@ -150,9 +152,12 @@ Power states:
 
 ## Not available yet
 
-These exist in XO but not in its REST API yet, so the collection cannot manage them: VM boot order, inserting or
-ejecting an ISO after creation, PCI passthrough, renaming SRs, networks, hosts or pools, the pool default SR and
-HA, backup jobs and schedules, resource sets.
+These exist in XO but not in its REST API yet (XO 6.11), so the collection cannot manage them: VM boot order,
+inserting or ejecting an ISO of an SR after creation, PCI passthrough, renaming SRs, networks, hosts or pools,
+the pool default SR and HA, the IP configuration of other interfaces than the management one, resource sets.
+
+Backups are not a vSphere feature, but XO has them: `vates.xo.backup_job` manages backup jobs and their schedules
+(XO 6.11+), `vates.xo.backup_repository` their destinations.
 
 ## Next steps
 

@@ -48,8 +48,8 @@ flowchart TB
     end
     subgraph modules
         info & vm & vm_powerstate & vm_snapshot & vm_disk & vm_nic
-        network & sr & host & pool & server
-        user & group & acl_role & backup_repository
+        network & sr & iso & host & pool & server
+        user & group & acl_role & backup_repository & backup_job
     end
     modules --> XOModule
     modules --> helpers
