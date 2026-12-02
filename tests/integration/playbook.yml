@@ -1,0 +1,373 @@
+---
+# End-to-end test against a real XO + XCP-ng host.
+#   XO_URL=... XO_USERNAME=... XO_PASSWORD=... XO_VALIDATE_CERTS=false \
+#   ansible-playbook tests/integration/playbook.yml -e xcp_host=<ip> -e xcp_password=<root password>
+# Optional: -e spare_disk=/dev/nvme1n1 to test SR creation on an unused disk,
+#           -e boot_iso=<name of a live ISO VDI> so the test VM keeps running (without OS it powers off).
+- name: vates.xo integration
+  hosts: localhost
+  gather_facts: false
+  vars:
+    vm_name: ansible-xo-test
+    net_name: ansible-xo-internal
+    # test VMs have no OS: on the provider network their BIOS would PXE boot whatever answers there
+    net2_name: ansible-xo-internal2
+  tasks:
+    - name: Connect the pool
+      vates.xo.server:
+        host: "{{ xcp_host }}"
+        pool_password: "{{ xcp_password }}"
+        allow_unauthorized: true
+      register: r
+    - name: Connect the pool again
+      vates.xo.server:
+        host: "{{ xcp_host }}"
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r2 is not changed"
+          - "r.server.status == 'connected'"
+
+    - name: Wait for XO to load the pool objects
+      vates.xo.info: {type: hosts, fields: 'id,name_label,enabled'}
+      register: hosts
+      until: hosts.objects | length > 0
+      retries: 20
+      delay: 3
+
+    - name: Facts
+      vates.xo.info: {type: "{{ item }}", fields: 'id,name_label'}
+      loop: [pools, srs, networks, vm-templates]
+      register: facts
+    - ansible.builtin.set_fact:
+        host_name: "{{ hosts.objects[0].name_label }}"
+        pool_name: "{{ facts.results[0].objects[0].name_label }}"
+        sr_name: "{{ (facts.results[1].objects | selectattr('name_label', 'equalto', 'Local storage') | first).name_label }}"
+        template: "{{ (facts.results[3].objects | selectattr('name_label', 'equalto', 'Other install media') | first).name_label }}"
+    - name: Lookup by exact name only
+      vates.xo.info: {type: vm-templates, name: Other install}
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r.objects == []"
+
+    - name: Remove leftovers of a previous run
+      vates.xo.vm: {name: "{{ vm_name }}", state: absent}
+    - name: Remove leftover networks
+      vates.xo.network: {name: "{{ item }}", state: absent}
+      loop: ["{{ net_name }}", "{{ net2_name }}", ansible-xo-vlan]
+    - name: Remove leftover SR
+      vates.xo.sr: {name: ansible-xo-sr, state: absent}
+    - name: Remove leftover group
+      vates.xo.group: {name: ci-group, state: absent}
+    - name: Remove leftover user
+      vates.xo.user: {name: ci@example.org, state: absent}
+
+    # --- network
+    - name: Internal network
+      vates.xo.network: {name: "{{ net_name }}", tags: [ci]}
+      register: r
+    - name: Internal network again
+      vates.xo.network: {name: "{{ net_name }}", tags: [ci]}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r.network.tags == ['ci']"
+
+    - name: VLAN network on eth1
+      vates.xo.network: {name: ansible-xo-vlan, vlan: 1042, pif: eth1}
+      register: r
+    - name: VLAN network again
+      vates.xo.network: {name: ansible-xo-vlan, vlan: 1042, pif: eth1}
+      register: r2
+    - name: Delete the VLAN network
+      vates.xo.network: {name: ansible-xo-vlan, state: absent}
+      register: r3
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r3 is changed"
+
+    # --- vm
+    - name: Create VM (check mode)
+      vates.xo.vm: &vm
+        name: "{{ vm_name }}"
+        template: "{{ template }}"
+        boot_firmware: bios
+        # a VM with nothing to boot powers itself off after ~40 s: boot a live ISO when one is given
+        install_iso: "{{ boot_iso | default(omit) }}"
+        cpus: 1
+        memory: 512MiB
+        tags: [ci]
+        disks: [{name: "{{ vm_name }}-root", size: 1GiB, sr: "{{ sr_name }}"}]
+        networks: [{network: "{{ net_name }}"}]
+      check_mode: true
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+    - name: Create VM
+      vates.xo.vm: *vm
+      register: r
+    - name: Create VM again
+      vates.xo.vm: *vm
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - r is changed
+          - r2 is not changed
+          - r.vm.CPUs.number == 1
+          - r.vm.memory.dynamic[1] == 536870912
+          - r.vm.tags == ['ci']
+          - r.vm.VIFs | length == 1
+
+    - name: Update VM
+      vates.xo.vm: {name: "{{ vm_name }}", cpus: 2, memory: 1GiB, tags: [ci, updated], description: updated}
+      register: r
+      diff: true
+    - name: Update VM again
+      vates.xo.vm: {name: "{{ vm_name }}", cpus: 2, memory: 1GiB, tags: [updated, ci], description: updated}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - r is changed
+          - r2 is not changed
+          - r.vm.CPUs.number == 2
+          - r.changes.keys() | sort == ['cpus', 'memory', 'nameDescription', 'tags']
+
+    # --- disks
+    - name: Add disk
+      vates.xo.vm_disk: {vm: "{{ vm_name }}", name: data, size: 1GiB, sr: "{{ sr_name }}"}
+      register: r
+    - name: Grow disk
+      vates.xo.vm_disk: {vm: "{{ vm_name }}", name: data, size: 2GiB}
+      register: r2
+    - name: Same size
+      vates.xo.vm_disk: {vm: "{{ vm_name }}", name: data, size: 2GiB}
+      register: r3
+    - name: Shrink fails
+      vates.xo.vm_disk: {vm: "{{ vm_name }}", name: data, size: 1GiB}
+      register: r4
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that: [r is changed, r2 is changed, r2.vdi.size == 2147483648, r3 is not changed, r4 is failed]
+
+    # --- nics
+    - name: Second internal network
+      vates.xo.network: {name: "{{ net2_name }}"}
+      register: net2
+    - name: Second NIC, on the second internal network
+      vates.xo.vm_nic: {vm: "{{ vm_name }}", network: "{{ net2.network.id }}"}
+      register: r
+    - name: Lock it
+      vates.xo.vm_nic: {vm: "{{ vm_name }}", network: "{{ r.vif['$network'] }}", locking_mode: disabled}
+      register: r2
+    - name: Lock it again
+      vates.xo.vm_nic: {vm: "{{ vm_name }}", network: "{{ r.vif['$network'] }}", locking_mode: disabled}
+      register: r3
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is changed"
+          - "r3 is not changed"
+
+    # --- power
+    - name: Start
+      vates.xo.vm_powerstate: {name: "{{ vm_name }}", state: running}
+      register: r
+    - name: Start again
+      vates.xo.vm_powerstate: {name: "{{ vm_name }}", state: running}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r.power_state == 'running'"
+
+    - name: Same settings on the running VM
+      vates.xo.vm: {name: "{{ vm_name }}", cpus: 2, memory: 1GiB, tags: [ci, updated], description: updated}
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is not changed"
+
+    - name: Hot-plug a disk while running
+      vates.xo.vm_disk: {vm: "{{ vm_name }}", name: hotplug, size: 1GiB, sr: "{{ sr_name }}"}
+      register: r
+    - name: Hot-plugged (live ISO with Xen drivers), or not and the module says so (no OS)
+      ansible.builtin.assert:
+        that:
+          - "r.attached is boolean"
+          - "r.attached or (r.warnings | default([]) | select('search', 'hot-plugged') | list | length == 1)"
+          - "(boot_iso is defined) == r.attached"
+    - name: Remove the hot-plugged disk
+      vates.xo.vm_disk: {vm: "{{ vm_name }}", name: hotplug, state: absent}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is changed"
+
+    - name: Pause
+      vates.xo.vm_powerstate: {name: "{{ vm_name }}", state: paused}
+      register: r
+    - name: Unpause
+      vates.xo.vm_powerstate: {name: "{{ vm_name }}", state: running}
+      register: r2
+    - name: Hard reboot (no guest tools)
+      vates.xo.vm_powerstate: {name: "{{ vm_name }}", state: rebooted, force: true}
+      register: r3
+    - ansible.builtin.assert:
+        that:
+          - "r.power_state == 'paused'"
+          - "r2 is changed"
+          - "r3 is changed"
+
+    # --- snapshots
+    - name: Snapshot
+      vates.xo.vm_snapshot: {vm: "{{ vm_name }}", name: snap1}
+      register: r
+    - name: Snapshot again
+      vates.xo.vm_snapshot: {vm: "{{ vm_name }}", name: snap1}
+      register: r2
+    - name: Revert
+      vates.xo.vm_snapshot: {vm: "{{ vm_name }}", name: snap1, state: reverted}
+      register: r3
+    - name: Delete snapshot
+      vates.xo.vm_snapshot: {vm: "{{ vm_name }}", name: snap1, state: absent}
+      register: r4
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r3 is changed"
+          - "r4 is changed"
+
+    - name: Hard stop
+      vates.xo.vm_powerstate: {name: "{{ vm_name }}", state: halted, force: true}
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r.power_state == 'halted'"
+
+    # --- host / pool
+    - name: Host tags and already enabled
+      vates.xo.host: {name: "{{ host_name }}", state: enabled, tags: [ci]}
+      register: r
+    - name: Host again
+      vates.xo.host: {name: "{{ host_name }}", state: enabled, tags: [ci]}
+      register: r2
+    - name: Disable the host
+      vates.xo.host: {name: "{{ host_name }}", state: disabled}
+      register: r3
+    - name: Enable the host
+      vates.xo.host: {name: "{{ host_name }}", state: enabled, tags: []}
+      register: r4
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r3 is changed"
+          - "r4 is changed"
+          - "r4.host.enabled"
+
+    - name: Pool tags
+      vates.xo.pool: {name: "{{ pool_name }}", tags: [ci]}
+      register: r
+    - name: Pool tags again
+      vates.xo.pool: {name: "{{ pool_name }}", tags: [ci]}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+
+    - name: Clear pool tags
+      vates.xo.pool: {name: "{{ pool_name }}", tags: []}
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r.pool.tags == []"
+
+    # --- storage
+    - name: ext SR on the spare disk
+      when: spare_disk is defined
+      block:
+        - name: Create SR
+          vates.xo.sr:
+            name: ansible-xo-sr
+            host: "{{ host_name }}"
+            type: ext
+            device_config: {device: "{{ spare_disk }}"}
+            tags: [ci]
+          register: r
+        - name: Create SR again
+          vates.xo.sr: {name: ansible-xo-sr, tags: [ci]}
+          register: r2
+        - name: Destroy SR
+          vates.xo.sr: {name: ansible-xo-sr, state: absent}
+          register: r3
+        - ansible.builtin.assert:
+            that:
+              - "r is changed"
+              - "r2 is not changed"
+              - "r3 is changed"
+
+    # --- admin
+    - name: User
+      vates.xo.user: {name: ci@example.org, user_password: "Ci-{{ 999999 | random }}", permission: none}
+      register: r
+    - name: User again
+      vates.xo.user: {name: ci@example.org, permission: none}
+      register: r2
+    - name: Group with the user
+      vates.xo.group: {name: ci-group, users: [ci@example.org]}
+      register: r3
+    - name: Group again
+      vates.xo.group: {name: ci-group, users: [ci@example.org]}
+      register: r4
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r3 is changed"
+          - "r4 is not changed"
+          - "r4.group.users == [r.user.id]"
+    - name: Delete group and user
+      vates.xo.group: {name: ci-group, state: absent}
+    - name: Delete user
+      vates.xo.user: {name: ci@example.org, state: absent}
+
+    - name: Backup repository on the XO local disk
+      vates.xo.backup_repository: {name: ci-repo, location: "file:///tmp"}
+      register: r
+    - name: Backup repository again
+      vates.xo.backup_repository: {name: ci-repo, location: "file:///tmp"}
+      register: r2
+    - name: Forget it
+      vates.xo.backup_repository: {name: ci-repo, state: absent}
+      register: r3
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r3 is changed"
+
+    # --- cleanup
+    - name: Delete VM
+      vates.xo.vm: {name: "{{ vm_name }}", state: absent}
+      register: r
+    - name: Delete VM again
+      vates.xo.vm: {name: "{{ vm_name }}", state: absent}
+      register: r2
+    - name: Delete internal network
+      vates.xo.network: {name: "{{ item }}", state: absent}
+      loop: ["{{ net_name }}", "{{ net2_name }}"]
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
