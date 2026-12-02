@@ -1,0 +1,340 @@
+---
+# Integration test of the features added by the stacked PRs (async tasks, guest agent and IP waits,
+# install methods, template disks, VM settings, power cycling, boot-time settings, cloud-init, RBAC).
+# Run after playbook.yml, against XO with the pool already connected:
+#   XO_URL=... XO_USERNAME=... XO_PASSWORD=... XO_VALIDATE_CERTS=false \
+#   ansible-playbook tests/integration/stack.yml -e xo_vm=<name of a running VM with guest tools, e.g. XOA> \
+#     -e xo_vm_network=<CIDR of its address> [-e boot_iso=<live ISO VDI name>, so test VMs keep running]
+- name: vates.xo stacked features
+  hosts: localhost
+  gather_facts: false
+  vars:
+    prefix: ansible-xo-stack
+    vm_a: "{{ prefix }}-a"
+    vm_b: "{{ prefix }}-b"
+    vm_c: "{{ prefix }}-c"
+    vm_pxe: "{{ prefix }}-pxe"
+  tasks:
+    - name: Facts
+      vates.xo.info: {type: "{{ item }}", fields: 'id,name_label,$pool,uuid'}
+      loop: [hosts, srs, networks, vm-templates, vdis]
+      register: facts
+    - ansible.builtin.set_fact:
+        host_name: "{{ facts.results[0].objects[0].name_label }}"
+        sr_name: Local storage
+        tools_iso: "{{ (facts.results[4].objects | selectattr('name_label', 'match', '.*tools.*\\.iso$') | first).id }}"
+        disk_template: "{{ (facts.results[3].objects | selectattr('name_label', 'match', '^Debian') | first).name_label }}"
+
+    - name: Internal network for the test VMs (without OS their BIOS would PXE boot on the provider network)
+      vates.xo.network: {name: "{{ prefix }}-net"}
+      register: test_net
+    - ansible.builtin.set_fact:
+        net_id: "{{ test_net.network.id }}"
+
+    - name: Unblock leftovers of a previous run (fails when they do not exist)
+      vates.xo.vm: {name: "{{ item }}", blocked_operations: []}
+      loop: &test_vms ["{{ vm_a }}", "{{ vm_b }}", "{{ vm_c }}", "{{ vm_pxe }}", "{{ vm_a }}-boot", "{{ vm_a }}-cloud"]
+      ignore_errors: true
+    - name: Remove leftovers
+      vates.xo.vm: {name: "{{ item }}", state: absent}
+      loop: *test_vms
+
+    # ------------------------------------------------------------------ guest agent and IP
+    - name: Already running VM with guest tools, wait for its IP
+      vates.xo.vm_powerstate: {name: "{{ xo_vm }}", state: running, wait_for_ip: true}
+      register: r
+    - name: Same, address inside a network
+      vates.xo.vm_powerstate: {name: "{{ xo_vm }}", state: running, ip_network: "{{ xo_vm_network }}"}
+      register: r2
+    - name: Address in a network the VM is not on (must time out)
+      vates.xo.vm_powerstate: {name: "{{ xo_vm }}", state: running, ip_network: 192.0.2.0/24, timeout: 10}
+      register: r3
+      ignore_errors: true
+    - name: IP assertions
+      ansible.builtin.assert:
+        that:
+          - "r is not changed and r.ip | length > 0"
+          - "r2 is not changed and r2.ip is match('^10\\.99\\.0\\.')"
+          - "r3 is failed and 'with an IP' in r3.msg"
+
+    # ------------------------------------------------------------------ create_vm with boot (async), install
+    - name: VM from ISO, full clone, booted at creation (async task)
+      vates.xo.vm:
+        name: "{{ vm_a }}"
+        template: Other install media
+        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
+        clone_type: full
+        install_iso: "{{ tools_iso }}"
+        cpus: 1
+        memory: 512MiB
+        disks: [{name: "{{ vm_a }}-root", size: 2GiB, sr: "{{ sr_name }}"}]
+        networks: [{network: "{{ net_id }}", mac: "AA-BB-CC-00-11-22"}]
+        boot: true
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r.vm.power_state == 'Running'"
+
+    - name: NIC given with another MAC spelling is the same NIC
+      vates.xo.vm_nic: {vm: "{{ vm_a }}", network: "{{ net_id }}", mac: "aabb.cc00.1122"}
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is not changed"
+          - "r.vif.MAC | lower == 'aa:bb:cc:00:11:22'"
+
+    - name: Clean shutdown without guest agent fails fast with a hint
+      vates.xo.vm_powerstate: {name: "{{ vm_a }}", state: halted, timeout: 10}
+      register: r
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - "r is failed and 'force: true' in r.msg"
+
+    - name: Network (PXE) install on a template without disks (never started)
+      vates.xo.vm:
+        name: "{{ vm_pxe }}"
+        template: Other install media
+        boot_firmware: bios
+        install_network: true
+        memory: 512MiB
+        disks: [{name: "{{ vm_pxe }}-root", size: 1GiB, sr: "{{ sr_name }}"}]
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r.vm.boot.order is match('^n')"
+
+    - name: VM for settings and power cycling
+      vates.xo.vm:
+        name: "{{ vm_b }}"
+        template: Other install media
+        boot_firmware: bios
+        # a VM with nothing to boot powers itself off after ~40 s: boot a live ISO when one is given
+        install_iso: "{{ boot_iso | default(omit) }}"
+        memory: 512MiB
+        disks: [{name: "{{ vm_b }}-root", size: 1GiB, sr: "{{ sr_name }}"}]
+
+    - name: Template disk resized by userdevice
+      vates.xo.vm:
+        name: "{{ vm_c }}"
+        template: "{{ disk_template }}"
+        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
+        memory: 1GiB
+        disks: [{userdevice: '0', size: 12GiB}]
+      register: r
+    - name: Disks of the VM
+      vates.xo.info: {type: vbds, filter: "VM:{{ r.vm.id }}"}
+      register: vbds
+    - name: VDIs of the VM
+      vates.xo.info: {type: vdis, uuid: "{{ item.VDI }}"}
+      loop: "{{ vbds.objects | selectattr('is_cd_drive', 'false') | list }}"
+      register: vdis
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "vdis.results | map(attribute='objects') | flatten | selectattr('size', 'equalto', 12 * 1024 ** 3) | list | length == 1"
+
+    # ------------------------------------------------------------------ settings
+    - name: Settings on a halted VM
+      vates.xo.vm: &settings
+        name: "{{ vm_b }}"
+        cpus: 2
+        cores_per_socket: 2
+        vga: std
+        videoram: 8
+        start_delay: 5
+        blocked_operations: [destroy]
+        xenstore_data: {role: stack-test, env: ci}
+        affinity_host: "{{ host_name }}"
+      register: r
+      diff: true
+    - name: Settings again
+      vates.xo.vm: *settings
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is changed"
+          - "r2 is not changed"
+          - "r.vm.coresPerSocket == 2 and r.vm.vga == 'std' and r.vm.videoram == 8 and r.vm.startDelay == 5"
+          - "r.vm.blockedOperations.destroy is defined"
+          - "r.vm.xenStoreData['vm-data/role'] == 'stack-test'"
+          - "r.vm.affinityHost | length > 0"
+
+    - name: Deleting a VM with destroy blocked fails
+      vates.xo.vm: {name: "{{ vm_b }}", state: absent}
+      register: r
+      ignore_errors: true
+    - name: Unblock, drop a xenstore key, clear the affinity
+      vates.xo.vm: {name: "{{ vm_b }}", blocked_operations: [], xenstore_data: {role: stack-test}, affinity_host: ''}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is failed"
+          - "r2 is changed"
+          - "r2.vm.blockedOperations == {}"
+          - "r2.vm.xenStoreData['vm-data/env'] is not defined"
+          - "r2.vm.affinityHost | default('') | length == 0"  # XO omits the field when empty
+
+    - name: vga on the VM (HVM) is accepted, cores_per_socket must divide cpus
+      vates.xo.vm: {name: "{{ vm_b }}", cpus: 3, cores_per_socket: 2}
+      register: r
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - "r is failed and 'divide' in r.msg"
+
+    # ------------------------------------------------------------------ power cycling
+    - name: Start the VM without OS
+      vates.xo.vm_powerstate: {name: "{{ vm_b }}", state: running}
+    - name: VM facts
+      vates.xo.info: {type: vms, name: "{{ vm_b }}"}
+      register: before
+    - name: More vCPUs than the maximum, without allow_power_cycling
+      vates.xo.vm: {name: "{{ vm_b }}", cpus: "{{ before.objects[0].CPUs.max * 2 }}", cores_per_socket: 1}
+      register: r
+      ignore_errors: true
+    - name: Same with allow_power_cycling
+      vates.xo.vm:
+        name: "{{ vm_b }}"
+        cpus: "{{ before.objects[0].CPUs.max * 2 }}"
+        cores_per_socket: 1
+        allow_power_cycling: true
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is failed and 'allow_power_cycling' in r.msg"
+          - "r2 is changed and r2.power_cycled"
+          - "r2.vm.power_state == 'Running'"
+          - "r2.vm.CPUs.number == before.objects[0].CPUs.max * 2"
+
+    - name: Memory facts of the running VM
+      vates.xo.info: {type: vms, name: "{{ vm_b }}", fields: 'id,memory,power_state'}
+      register: mem
+    - name: "Check the review claim: raw PATCH of memory on a running VM without dynamic range"
+      ansible.builtin.uri:
+        url: "{{ lookup('env', 'XO_URL') }}/rest/v0/vms/{{ mem.objects[0].id }}"
+        method: PATCH
+        user: "{{ lookup('env', 'XO_USERNAME') }}"
+        password: "{{ lookup('env', 'XO_PASSWORD') }}"
+        force_basic_auth: true
+        validate_certs: false
+        body_format: json
+        body: {memory: "{{ mem.objects[0].memory.dynamic[1] + 256 * 1024 * 1024 }}"}
+        status_code: [200, 204, 409, 422, 500]
+      register: raw_memory
+    - name: Report the raw memory PATCH
+      ansible.builtin.debug:
+        msg: "memory {{ mem.objects[0].memory }} -> HTTP {{ raw_memory.status }} {{ raw_memory.json | default('') }}"
+    - name: Module on the same change, without allow_power_cycling
+      vates.xo.vm: {name: "{{ vm_b }}", memory: "{{ mem.objects[0].memory.dynamic[1] + 512 * 1024 * 1024 }}"}
+      register: r
+      ignore_errors: true
+    - name: Report the module answer
+      ansible.builtin.debug:
+        msg: "{{ r.msg | default(r.changes | default('')) }}"
+
+    - name: Hard stop
+      vates.xo.vm_powerstate: {name: "{{ vm_b }}", state: halted, force: true}
+
+    # ------------------------------------------------------------------ boot-time settings, cloud-init
+    - name: Boot-time settings are set before the first start
+      vates.xo.vm:
+        name: "{{ vm_a }}-boot"
+        template: Other install media
+        boot_firmware: bios
+        # a VM with nothing to boot powers itself off after ~40 s: boot a live ISO when one is given
+        install_iso: "{{ boot_iso | default(omit) }}"
+        memory: 512MiB
+        cpus: 2
+        cores_per_socket: 2
+        xenstore_data: {role: first-boot}
+        disks: [{name: boot-root, size: 1GiB, sr: "{{ sr_name }}"}]
+        boot: true
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is changed and r.vm.power_state == 'Running'"
+          - "r.vm.coresPerSocket == 2 and r.vm.xenStoreData['vm-data/role'] == 'first-boot'"
+
+    - name: Same xenstore data on the running VM (XAPI added vm-data/mmio-hole-size at start)
+      vates.xo.vm: {name: "{{ vm_a }}-boot", xenstore_data: {role: first-boot}}
+      register: r
+    - ansible.builtin.assert:
+        that:
+          - "r is not changed"
+
+    - name: cloud-init from dicts, booted, drive removed after boot
+      vates.xo.vm:
+        name: "{{ vm_a }}-cloud"
+        template: "{{ disk_template }}"
+        boot_firmware: bios  # without OS, UEFI powers the VM off after a while
+        memory: 1GiB
+        cloud_config: {hostname: stack-test, users: [{name: ci}]}
+        network_config: {version: 2, ethernets: {eth0: {dhcp4: true}}}
+        boot: true
+        destroy_cloud_config_drive: true
+      register: r
+    - name: VDIs after the cloud-init drive creation
+      vates.xo.info: {type: vdis, filter: "name_label:CloudConfigDrive", fields: 'id,name_label,$VBDs'}
+      register: drives
+    - ansible.builtin.assert:
+        that:
+          - "r is changed and r.vm.power_state == 'Running'"
+
+    # ------------------------------------------------------------------ async error path
+    - name: Evacuate the only host (followed as a task, has nowhere to go)
+      vates.xo.host: {name: "{{ host_name }}", state: disabled, evacuate: true, timeout: 120}
+      register: r
+      ignore_errors: true
+    - name: Host back in service
+      vates.xo.host: {name: "{{ host_name }}", state: enabled}
+    - name: Report the evacuation answer
+      ansible.builtin.debug:
+        msg: "{{ r.msg | default('changed=' ~ (r.changed | string)) }}"
+
+    # ------------------------------------------------------------------ RBAC (unit-tested in the first round)
+    - name: RBAC role
+      vates.xo.acl_role:
+        name: "{{ prefix }}-operators"
+        privileges:
+          - {resource: vm, action: read}
+          - {resource: vm, action: start, selector: 'tags:ci'}
+      register: r
+      ignore_errors: true
+    - name: RBAC role again
+      vates.xo.acl_role:
+        name: "{{ prefix }}-operators"
+        privileges:
+          - {resource: vm, action: read}
+          - {resource: vm, action: start, selector: 'tags:ci'}
+      register: r2
+      ignore_errors: true
+      when: r is not failed
+    - name: Report RBAC
+      ansible.builtin.debug:
+        msg: "first: {{ r.msg | default('changed=' ~ (r.changed | string)) }} / second: {{ r2.changed | default('skipped') }}"
+    - name: Remove the RBAC role
+      vates.xo.acl_role: {name: "{{ prefix }}-operators", state: absent}
+      when: r is not failed
+
+    # ------------------------------------------------------------------ TLS error is a clean failure
+    - name: Certificate check on a self-signed XO (HTTPS only)
+      when: lookup('env', 'XO_URL') is match('https:')
+      block:
+        - name: Certificate check
+          vates.xo.info: {type: pools, validate_certs: true}
+          register: r
+          ignore_errors: true
+        - ansible.builtin.assert:
+            that:
+              - "r is failed"
+              - "'Traceback' not in (r.module_stderr | default('')) and r.msg is defined"
+
+    # ------------------------------------------------------------------ cleanup
+    - name: Delete the test VMs
+      vates.xo.vm: {name: "{{ item }}", state: absent}
+      loop: *test_vms
+    - name: Delete the test network
+      vates.xo.network: {name: "{{ prefix }}-net", state: absent}

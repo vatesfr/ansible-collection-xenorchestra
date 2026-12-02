@@ -1,0 +1,173 @@
+---
+# Integration test of the XO 6.11 features that need a host: ISO SR and ISO import from a URL, nested
+# virtualization, the host management interface, plus the TLS failure path and the inventory plugin.
+# Run after playbook.yml connected the pool. The ISO directory must exist on the host (mkdir -p /root/isos).
+#   XO_URL=... XO_USERNAME=... XO_PASSWORD=... \
+#   ansible-playbook tests/integration/xo611.yml -e xcp_host=<host address> [-e iso_dir=/root/isos]
+# The imported ISO (iso_name) is kept: pass it as -e boot_iso=<iso_name> to playbook.yml and stack.yml.
+# -e xo_can_download=false when XO cannot reach the Internet: put the ISO in iso_dir on the host beforehand.
+- name: vates.xo with XO 6.11
+  hosts: localhost
+  gather_facts: false
+  vars:
+    prefix: ansible-xo-611
+    iso_dir: /root/isos
+    iso_sr: "{{ prefix }}-isos"
+    iso_name: alpine-virt-3.20.3-x86_64.iso
+    iso_url: https://dl-cdn.alpinelinux.org/alpine/v3.20/releases/x86_64/alpine-virt-3.20.3-x86_64.iso
+    vm_name: "{{ prefix }}-nested"
+  tasks:
+    - name: Host
+      vates.xo.info: {type: hosts, fields: 'id,name_label'}
+      register: hosts
+    - ansible.builtin.set_fact:
+        host_name: "{{ hosts.objects[0].name_label }}"
+
+    # ------------------------------------------------------------------ ISO SR and ISO import
+    - name: Local ISO SR (sr module, type iso)
+      vates.xo.sr:
+        name: "{{ iso_sr }}"
+        host: "{{ host_name }}"
+        type: iso
+        content_type: iso
+        device_config: {location: "{{ iso_dir }}", legacy_mode: 'true'}
+      register: sr
+    - name: Same SR again
+      vates.xo.sr: {name: "{{ iso_sr }}"}
+      register: sr2
+    - name: Import an ISO from its URL (XO downloads it, followed as a task)
+      when: xo_can_download | default(true) | bool
+      block:
+        - name: Import (check mode)
+          vates.xo.iso: {name: "{{ iso_name }}", sr: "{{ iso_sr }}", source_url: "{{ iso_url }}"}
+          check_mode: true
+          register: c
+        - name: Import
+          vates.xo.iso: {name: "{{ iso_name }}", sr: "{{ iso_sr }}", source_url: "{{ iso_url }}", timeout: 900}
+          register: r
+        - name: A second copy under another name, then deleted
+          vates.xo.iso: {name: "{{ prefix }}-copy.iso", sr: "{{ iso_sr }}", source_url: "{{ iso_url }}", timeout: 900}
+          register: r3
+        - name: Delete the copy
+          vates.xo.iso: {name: "{{ prefix }}-copy.iso", sr: "{{ iso_sr }}", state: absent}
+          register: r4
+        - ansible.builtin.assert:
+            that:
+              - "c is changed and r is changed"
+              - "r.vdi.name_label == iso_name and r.vdi['$SR'] == sr.sr.id and r.vdi.size > 0"
+              - "r3 is changed and r4 is changed"
+
+    - name: The ISO is there (imported above, or put in the SR directory beforehand)
+      vates.xo.iso: {name: "{{ iso_name }}", sr: "{{ iso_sr }}", source_url: "{{ iso_url }}"}
+      register: r2
+    - name: Deleting an ISO that is not there
+      vates.xo.iso: {name: "{{ prefix }}-missing.iso", sr: "{{ iso_sr }}", state: absent}
+      register: r5
+    - name: A URL XO refuses (checked before the task)
+      vates.xo.iso: {name: "{{ prefix }}-bad.iso", sr: "{{ iso_sr }}", source_url: "ftp://example.org/x.iso"}
+      register: r6
+      ignore_errors: true
+    - name: A download that fails is reported from the XO task
+      vates.xo.iso: {name: "{{ prefix }}-unreachable.iso", sr: "{{ iso_sr }}", source_url: "http://192.0.2.1/x.iso", timeout: 120}
+      register: r7
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - "sr.sr.id is defined and sr2 is not changed"  # sr is changed on the first run only
+          - "r2 is not changed and r2.vdi['$SR'] == sr.sr.id"
+          - "r5 is not changed"
+          - "r6 is failed and 'unsupported protocol' in r6.msg"
+          - "r7 is failed and 'failed to download' in r7.msg"
+
+    # ------------------------------------------------------------------ nested virtualization
+    - name: Test network
+      vates.xo.network: {name: "{{ prefix }}-net"}
+    - name: VM with nested virtualization and a 2x2 topology (one task, platform keys sent apart)
+      vates.xo.vm: &nested
+        name: "{{ vm_name }}"
+        template: Other install media
+        boot_firmware: bios
+        install_iso: "{{ iso_name }}"
+        cpus: 4
+        cores_per_socket: 2
+        nested_virt: true
+        vga: std
+        memory: 1GiB
+        disks: [{name: "{{ vm_name }}-root", size: 1GiB, sr: Local storage}]
+        networks: [{network: "{{ prefix }}-net"}]
+        boot: true
+      register: r
+    - name: Same VM again
+      vates.xo.vm: *nested
+      register: r2
+    - name: Turn nested virtualization off and change the topology in one task
+      vates.xo.vm: {name: "{{ vm_name }}", nested_virt: false, cores_per_socket: 4, vga: cirrus, allow_power_cycling: true}
+      register: r3
+    - ansible.builtin.assert:
+        that:
+          - "r is changed and r.vm.power_state == 'Running'"
+          - "r.vm.isNestedVirtEnabled and r.vm.coresPerSocket == 2 and r.vm.vga == 'std'"
+          - "r2 is not changed"
+          - "r3 is changed and not r3.vm.isNestedVirtEnabled and r3.vm.coresPerSocket == 4 and r3.vm.vga == 'cirrus'"
+
+    # ------------------------------------------------------------------ host management interface
+    - name: Management interface already on eth0
+      vates.xo.host: {name: "{{ host_name }}", management_pif: eth0}
+      register: r
+    - name: Unknown interface
+      vates.xo.host: {name: "{{ host_name }}", management_pif: eth9}
+      register: r2
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - "r is not changed"
+          - "r2 is failed and 'no interface eth9' in r2.msg"
+
+    # ------------------------------------------------------------------ TLS failure path
+    - name: Certificate check against a self-signed HTTPS endpoint (the host)
+      vates.xo.info: {type: pools, url: "https://{{ xcp_host }}", validate_certs: true}
+      register: r
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - "r is failed and r.msg is defined"
+          - "'Traceback' not in (r.module_stderr | default(''))"
+          - "'CERTIFICATE' in r.msg or 'certificate' in r.msg"
+
+    # ------------------------------------------------------------------ inventory plugin
+    - name: Inventory file
+      ansible.builtin.copy:
+        dest: "{{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/ansible-xo-611.xo.yml"
+        content: |
+          plugin: vates.xo.xo
+          url: {{ lookup('env', 'XO_URL') }}
+          validate_certs: false
+          keyed_groups:
+            - key: xo_cpus | string
+              prefix: cpus
+    - name: Inventory groups
+      ansible.builtin.command: >-
+        ansible-inventory -i {{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/ansible-xo-611.xo.yml --graph
+      environment:
+        ANSIBLE_INVENTORY_ENABLED: vates.xo.xo
+      register: graph
+      changed_when: false
+    - name: Inventory host variables
+      ansible.builtin.command: >-
+        ansible-inventory -i {{ lookup('env', 'TMPDIR') | default('/tmp', true) }}/ansible-xo-611.xo.yml --host {{ vm_name }}
+      environment:
+        ANSIBLE_INVENTORY_ENABLED: vates.xo.xo
+      register: inv_host
+      changed_when: false
+    - ansible.builtin.assert:
+        that:
+          - "vm_name in graph.stdout.split('@xo_running:')[1].split('|--@')[0]"
+          - "vm_name in graph.stdout.split('@cpus_4:')[1].split('|--@')[0]"
+          - "inv_host.stdout is search('\"xo_power_state\": \"running\"')"
+          - "'UserWarning' not in graph.stderr"
+
+    # ------------------------------------------------------------------ cleanup
+    - name: Delete the VM
+      vates.xo.vm: {name: "{{ vm_name }}", state: absent}
+    - name: Delete the test network
+      vates.xo.network: {name: "{{ prefix }}-net", state: absent}
