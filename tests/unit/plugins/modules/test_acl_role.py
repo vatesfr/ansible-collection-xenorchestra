@@ -13,7 +13,8 @@ class FakeXO:
 
     def __init__(self):
         self.ids = ('id%d' % i for i in itertools.count())
-        self.objects = {'users': {'u1': {'id': 'u1', 'name': 'alice'}}, 'groups': {},
+        self.objects = {'users': {'u1': {'id': 'u1', 'name': 'alice', 'permission': 'none'},
+                                  'u2': {'id': 'u2', 'name': 'root', 'permission': 'admin'}}, 'groups': {},
                         'acl-roles': {}, 'acl-privileges': {}}
         self.writes = []
 
@@ -91,3 +92,9 @@ def test_template_role_is_read_only(fake, run):
     r = run(name='VM operator', users=['alice'])
     assert r['failed'] and 'read-only' in r['msg']
     assert fake.writes == []
+
+
+def test_admins_cannot_get_a_role(fake, run):
+    r = run(name='ops', users=['root'])
+    assert r['failed'] and 'every privilege' in r['msg']  # 'admin' is masked: it is the test password
+    assert [w for w in fake.writes if '/users/' in w[1]] == []

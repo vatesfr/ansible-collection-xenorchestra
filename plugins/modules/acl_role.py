@@ -47,7 +47,9 @@ options:
         description: XO filter limiting the objects, for example V(tags:prod) or V(id:<uuid>).
         type: str
   users:
-    description: Users (names or ids) holding the role.
+    description:
+      - Users (names or ids) holding the role.
+      - XO admins already have every privilege, XO 6.11 and later refuse to give them a role.
     type: list
     elements: str
   groups:
@@ -69,7 +71,7 @@ EXAMPLES = r'''
     privileges:
       - {resource: '*', action: read}
       - {resource: vm, action: start, selector: 'tags:prod'}
-      - {resource: vm, action: clean_shutdown, selector: 'tags:prod'}
+      - {resource: vm, action: 'shutdown:clean', selector: 'tags:prod'}
       - {resource: vm, action: delete, effect: deny}
     groups: [operators]
 '''
@@ -148,6 +150,11 @@ def main():
                 have = set(role.get(kind[:-1] + 'Ids', []))  # userIds / groupIds
                 if want != have:
                     members[kind] = (want - have, have - want)
+        for user_id in members.get('users', (set(), set()))[0]:
+            user = xo.get('/users/' + user_id)
+            if user.get('permission') == 'admin':
+                raise XOError('user %s is an XO admin: admins already have every privilege and XO refuses to give '
+                              'them a role' % user.get('name', user_id))
         changed = created or bool(changes or create or delete or members)
         if changed and not created and role.get('isTemplate'):
             raise XOError('role %s is a built-in template role, it is read-only' % p['name'])
