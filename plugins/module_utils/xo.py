@@ -17,7 +17,12 @@ from ansible.module_utils.common.text.formatters import human_to_bytes
 
 try:
     import urllib3
-    import xenorchestra_client
+    import warnings
+
+    with warnings.catch_warnings():
+        # the SDK generated for XO 6.11 declares some plugin model fields twice, pydantic warns at import
+        warnings.simplefilter('ignore', UserWarning)
+        import xenorchestra_client
 
     SDK_IMPORT_ERROR = None
 except ImportError:
