@@ -1,0 +1,172 @@
+---
+# Integration test of the modules that only need Xen Orchestra, no hypervisor: users, groups, RBAC roles,
+# backup repositories and backup jobs (XO 6.11 or later, admin account).
+#   XO_URL=... XO_USERNAME=<admin> XO_PASSWORD=... XO_VALIDATE_CERTS=false \
+#   ansible-playbook tests/integration/xo-only.yml [-e repo_path=/tmp -e mirror_path=/var/tmp]
+# repo_path and mirror_path are directories of the XO server, used as local backup repositories.
+- name: vates.xo without hypervisor
+  hosts: localhost
+  gather_facts: false
+  vars:
+    prefix: ci-xo
+    repo_path: /tmp
+    mirror_path: /var/tmp
+    vm_job: &vm_job
+      name: "{{ prefix }} vm nightly"
+      mode: delta
+      vms: {type: VM, tags: {__and: [[ci-prod]]}}
+      remotes: ["{{ prefix }}-repo"]
+      settings: {reportWhen: failure, timezone: Europe/Paris, concurrency: 2}
+      schedules:
+        - {name: nightly, cron: 0 2 * * *, timezone: Europe/Paris, settings: {exportRetention: 7, snapshotRetention: 2}}
+  tasks:
+    - name: Remove leftovers
+      vates.xo.backup_job: {name: "{{ item }}", state: absent}
+      loop: ["{{ prefix }} vm nightly", "{{ prefix }} metadata", "{{ prefix }} mirror"]
+    - name: Remove leftover repositories
+      vates.xo.backup_repository: {name: "{{ item }}", state: absent}
+      loop: ["{{ prefix }}-repo", "{{ prefix }}-mirror"]
+    - name: Remove leftover role, group and user
+      vates.xo.acl_role: {name: "{{ prefix }}-operators", state: absent}
+    - name: Remove leftover group
+      vates.xo.group: {name: "{{ prefix }}-group", state: absent}
+    - name: Remove leftover user
+      vates.xo.user: {name: "{{ prefix }}@example.org", state: absent}
+
+    # ------------------------------------------------------------------ users, groups, RBAC
+    - name: User
+      vates.xo.user: {name: "{{ prefix }}@example.org", user_password: "Ci-{{ 999999 | random }}", permission: none}
+      register: user
+    - name: Group with the user
+      vates.xo.group: {name: "{{ prefix }}-group", users: ["{{ prefix }}@example.org"]}
+    - name: Role with privileges, held by the group
+      vates.xo.acl_role: &role
+        name: "{{ prefix }}-operators"
+        description: CI operators
+        privileges:
+          - {resource: vm, action: read}
+          - {resource: vm, action: start, selector: 'tags:ci-prod'}
+          - {resource: vm, action: delete, effect: deny}
+        groups: ["{{ prefix }}-group"]
+      register: r
+    - name: Same role again
+      vates.xo.acl_role: *role
+      register: r2
+    - name: Change a privilege, add the user directly
+      vates.xo.acl_role:
+        name: "{{ prefix }}-operators"
+        privileges:
+          - {resource: vm, action: read}
+          - {resource: vm, action: start, selector: 'tags:ci-prod'}
+          - {resource: vm, action: 'shutdown:clean', selector: 'tags:ci-prod'}
+        users: ["{{ prefix }}@example.org"]
+      register: r3
+    - name: Give the role to the connected admin (refused by XO 6.11 and the module)
+      vates.xo.acl_role: {name: "{{ prefix }}-operators", users: ["{{ lookup('env', 'XO_USERNAME') }}"]}
+      register: r4
+      ignore_errors: true
+    - ansible.builtin.assert:
+        that:
+          - "r is changed and r.privileges | length == 3"
+          - "r2 is not changed"
+          - "r3 is changed and r3.privileges | length == 3 and r3.role.userIds == [user.user.id]"
+          - "r4 is failed and 'every privilege' in r4.msg"
+
+    # ------------------------------------------------------------------ backup repositories
+    - name: Backup repositories on the XO server disk
+      vates.xo.backup_repository: {name: "{{ item.name }}", location: "file://{{ item.path }}"}
+      loop:
+        - {name: "{{ prefix }}-repo", path: "{{ repo_path }}"}
+        - {name: "{{ prefix }}-mirror", path: "{{ mirror_path }}"}
+
+    # ------------------------------------------------------------------ backup jobs
+    - name: VM backup job, smart mode on a tag (check mode)
+      vates.xo.backup_job: *vm_job
+      check_mode: true
+      register: r0
+    - name: VM backup job
+      vates.xo.backup_job: *vm_job
+      register: r1
+    - name: VM backup job again
+      vates.xo.backup_job: *vm_job
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r0 is changed and r1 is changed and r2 is not changed"
+          - "r1.job.type == 'backup' and r1.job.mode == 'delta'"
+          - "r1.schedules | length == 1 and r1.schedules[0].enabled and r1.schedules[0].cron == '0 2 * * *'"
+          - "r1.job.settings[r1.schedules[0].id].exportRetention == 7"
+
+    - name: Longer retention, a weekly schedule, compression
+      vates.xo.backup_job:
+        name: "{{ prefix }} vm nightly"
+        compression: zstd
+        schedules:
+          - {name: nightly, cron: 0 2 * * *, timezone: Europe/Paris, settings: {exportRetention: 14}}
+          - {name: weekly, cron: 0 3 * * 0, enabled: false, settings: {exportRetention: 4}}
+      register: r
+      diff: true
+    - name: Drop the weekly schedule
+      vates.xo.backup_job:
+        name: "{{ prefix }} vm nightly"
+        schedules:
+          - {name: nightly, cron: 0 2 * * *, timezone: Europe/Paris, settings: {exportRetention: 14}}
+      register: r2
+    - ansible.builtin.assert:
+        that:
+          - "r is changed and r.job.compression == 'zstd' and r.schedules | length == 2"
+          - "r.schedules | selectattr('name', 'equalto', 'weekly') | map(attribute='enabled') | first is false"
+          - "r.job.settings[''].concurrency == 2"   # job settings not given are kept
+          - "r2 is changed and r2.schedules | map(attribute='name') | list == ['nightly']"
+          - "r2.job.settings.keys() | length == 2"  # the weekly settings went with its schedule
+
+    - name: Metadata backup of XO
+      vates.xo.backup_job:
+        name: "{{ prefix }} metadata"
+        type: metadata
+        xo_metadata: true
+        remotes: ["{{ prefix }}-repo"]
+        schedules:
+          - {name: daily, cron: 0 1 * * *, settings: {retentionXoMetadata: 7}}
+      register: r
+    - name: Mirror of the repository
+      vates.xo.backup_job:
+        name: "{{ prefix }} mirror"
+        type: mirror
+        mode: full
+        source_remote: "{{ prefix }}-repo"
+        remotes: ["{{ prefix }}-mirror"]
+        schedules:
+          - {name: weekly, cron: 0 4 * * 6, settings: {exportRetention: 2}}
+      register: r2
+    - name: A job cannot change its type
+      vates.xo.backup_job: {name: "{{ prefix }} mirror", type: metadata, remotes: ["{{ prefix }}-repo"]}
+      register: r3
+      ignore_errors: true
+    - name: Jobs and schedules seen by info
+      vates.xo.info: {type: backup-jobs, filter: "name:{{ prefix }}", fields: 'id,name,type'}
+      register: jobs
+    - ansible.builtin.assert:
+        that:
+          - "r is changed and r.job.type == 'metadataBackup' and r.job.xoMetadata"
+          - "r2 is changed and r2.job.type == 'mirrorBackup'"
+          - "r3 is failed and 'cannot change' in r3.msg"
+          - "jobs.objects | length == 3"
+
+    # ------------------------------------------------------------------ cleanup
+    - name: Delete the jobs
+      vates.xo.backup_job: {name: "{{ item }}", state: absent}
+      loop: ["{{ prefix }} vm nightly", "{{ prefix }} metadata", "{{ prefix }} mirror"]
+      register: r
+    - name: Forget the repositories
+      vates.xo.backup_repository: {name: "{{ item }}", state: absent}
+      loop: ["{{ prefix }}-repo", "{{ prefix }}-mirror"]
+    - name: Delete the role
+      vates.xo.acl_role: {name: "{{ prefix }}-operators", state: absent}
+    - name: Delete the group
+      vates.xo.group: {name: "{{ prefix }}-group", state: absent}
+    - name: Delete the user
+      vates.xo.user: {name: "{{ prefix }}@example.org", state: absent}
+    - ansible.builtin.assert:
+        that:
+          - "r.results | map(attribute='changed') | list == [true, true, true]"
