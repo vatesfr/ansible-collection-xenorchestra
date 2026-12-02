@@ -177,9 +177,14 @@ class XOClient:
         path = '/%s/%s' % (collection, obj_id)
         self.request('PATCH', path, body=body)
 
+        want = body if expect is None else expect
+
         def fresh():
             obj = self.get(path)
-            return obj if not changes((view or dict)(obj), body if expect is None else expect) else None
+            seen = (view or dict)(obj)
+            # changes() skips None (not managed): keys set to None here are being cleared, wait for them too
+            cleared = all(seen.get(k) is None for k, v in want.items() if v is None)
+            return obj if cleared and not changes(seen, want) else None
         # XO object cache follows XAPI events, give it a few seconds
         return self.wait(fresh, timeout=30, delay=1) or self.get(path)
 

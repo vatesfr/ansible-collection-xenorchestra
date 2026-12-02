@@ -44,3 +44,16 @@ def test_size():
     assert size('512MiB') == 512 * 2 ** 20
     assert size('20GB') == size('20G') == 20 * 2 ** 30
     assert size(1024) == 1024
+
+
+def test_patch_waits_until_cleared_keys_are_empty(monkeypatch):
+    from ansible_collections.vates.xo.plugins.module_utils import xo as xo_utils
+    monkeypatch.setattr(xo_utils.time, 'sleep', lambda s: None)
+    reads = iter([{'id': 'v', 'affinityHost': 'h1'}, {'id': 'v', 'affinityHost': 'h1'}, {'id': 'v'}])
+    xo = XOClient.__new__(XOClient)
+    xo.timeout = 30
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        return None if method == 'PATCH' else next(reads)
+    xo.request = request
+    assert xo.patch('vms', 'v', {'affinityHost': None}) == {'id': 'v'}  # not the stale first read
