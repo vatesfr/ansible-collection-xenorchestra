@@ -9,7 +9,7 @@ license:
   - GPL-3.0-or-later
 tags: [xen, xcpng, xenorchestra, virtualization, cloud]
 dependencies: {}
-repository: https://github.com/vatesfr/ansible-xo
+repository: https://github.com/vatesfr/ansible-collection-xenorchestra
 build_ignore:
   - .venv
   - tests/integration/inventory
