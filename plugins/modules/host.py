@@ -39,6 +39,12 @@ options:
     description: Tags of the host, the list replaces the current tags.
     type: list
     elements: str
+  management_pif:
+    description:
+      - Interface carrying the host management IP, a device name such as V(eth1) or a PIF id. When another PIF
+        carries it, its static IP configuration is moved to this one (XO 6.11 or later).
+      - The target PIF must be attached and have no IP configuration.
+    type: str
 '''
 
 EXAMPLES = r'''
@@ -47,6 +53,11 @@ EXAMPLES = r'''
     name: xcp01
     state: disabled
     evacuate: true
+
+- name: Management on the second NIC
+  vates.xo.host:
+    name: xcp01
+    management_pif: eth1
 
 - name: Back in service
   vates.xo.host:
@@ -72,6 +83,7 @@ def main():
         evacuate=dict(type='bool', default=False),
         restart_toolstack=dict(type='bool', default=False),
         tags=dict(type='list', elements='str'),
+        management_pif=dict(type='str'),
     ), mutually_exclusive=[('name', 'uuid')], required_one_of=[('name', 'uuid')])
     p = module.params
     xo = module.xo
@@ -104,6 +116,16 @@ def main():
                 xo.action(path + 'clean_reboot', sync=False)  # evacuates first
                 if not xo.wait(lambda: back_up(xo, host['id'], started), delay=10):
                     raise XOError('host did not come back within %ss' % xo.timeout)
+        if p['management_pif']:
+            pifs = [x for x in xo.list('pifs', fields='id,device,vlan,management,$host') if x.get('$host') == host['id']]
+            target = [x for x in pifs if x['id'] == p['management_pif']
+                      or (x.get('device') == p['management_pif'] and x.get('vlan', -1) == -1)]
+            if not target:
+                raise XOError('no interface %s on host %s' % (p['management_pif'], host['name_label']))
+            if not target[0].get('management'):
+                changed = True
+                if not module.check_mode:
+                    xo.action(path + 'move_management_ip', dict(pifId=target[0]['id']))
         if p['restart_toolstack']:
             changed = True
             if not module.check_mode:

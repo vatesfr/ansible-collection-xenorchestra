@@ -3,10 +3,12 @@ requires_ansible: '>=2.16.0'
 action_groups:
   xo:
     - acl_role
+    - backup_job
     - backup_repository
     - group
     - host
     - info
+    - iso
     - network
     - pool
     - server
