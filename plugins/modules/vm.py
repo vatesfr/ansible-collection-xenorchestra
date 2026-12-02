@@ -72,6 +72,11 @@ options:
     description: Video memory in MiB, with O(vga=std).
     type: int
     choices: [1, 2, 4, 8, 16]
+  nested_virt:
+    description:
+      - Expose the virtualization extensions to the guest (nested virtualization), applied at the next boot.
+      - XCP-ng 8.3 or later, XO only reads the older setting back on 8.2.
+    type: bool
   start_delay:
     description: Seconds to wait after starting this VM before starting the next one when the host boots.
     type: int
@@ -278,6 +283,7 @@ def main():
         vga=dict(type='str', choices=['std', 'cirrus']),
         videoram=dict(type='int', choices=[1, 2, 4, 8, 16]),
         start_delay=dict(type='int'),
+        nested_virt=dict(type='bool'),
         blocked_operations=dict(type='list', elements='str'),
         xenstore_data=dict(type='dict'),
         allow_power_cycling=dict(type='bool', default=False),
@@ -402,6 +408,7 @@ def main():
             vga=p['vga'],
             videoram=p['videoram'],
             startDelay=p['start_delay'],
+            nestedVirt=p['nested_virt'],
             blockedOperations=p['blocked_operations'],
             xenStoreData=None if p['xenstore_data'] is None else dict((k, str(v)) for k, v in p['xenstore_data'].items()),
         )
@@ -507,7 +514,7 @@ def render_cloud_init(value, header=None):
 
 
 # settings create_vm does not take and the guest sees at boot
-BOOT_SETTINGS = ('coresPerSocket', 'vga', 'videoram', 'xenStoreData')
+BOOT_SETTINGS = ('coresPerSocket', 'vga', 'videoram', 'xenStoreData', 'nestedVirt')
 
 
 def power_cycle_reasons(vm, changes):
@@ -538,7 +545,7 @@ def check_display(vm, settings):
 XENSTORE_RESERVED = ('mmio-hole-size',)
 
 # settings XO stores in the VM platform map
-PLATFORM_SETTINGS = ('vga', 'videoram', 'secureBoot')
+PLATFORM_SETTINGS = ('vga', 'videoram', 'secureBoot', 'nestedVirt')
 
 
 def patch_vm(xo, vm_id, body, expect):
@@ -582,6 +589,7 @@ def props(vm):
         vga=vm.get('vga'),
         videoram=vm.get('videoram'),
         startDelay=vm.get('startDelay'),
+        nestedVirt=vm.get('isNestedVirtEnabled'),
         blockedOperations=sorted(vm.get('blockedOperations') or {}),
         xenStoreData=dict((k[len('vm-data/'):], v) for k, v in xenstore.items()
                           if k.startswith('vm-data/') and k[len('vm-data/'):] not in XENSTORE_RESERVED),

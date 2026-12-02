@@ -319,3 +319,18 @@ def test_xenstore_keys_written_by_xapi_are_left_alone(xo_requests, run_module):
     xo_requests(request)
     r = run_module(vm, name='web', xenstore_data={'role': 'web'})
     assert r['changed'] is False and patches == []
+
+
+def test_nested_virt_is_read_back_and_patched_apart_from_cores_per_socket(xo_requests, run_module):
+    state = dict(SETTINGS_VM, isNestedVirtEnabled=False)
+    request, patches = settings_xo(state)
+
+    def with_nested(method, path, *a, **kw):
+        if method == 'PATCH' and 'nestedVirt' in kw.get('body', {}):
+            state['isNestedVirtEnabled'] = kw['body']['nestedVirt']
+        return request(method, path, *a, **kw)
+    xo_requests(with_nested)
+    r = run_module(vm, name='web', cpus=2, cores_per_socket=2, nested_virt=True)
+    assert r['changed'] and patches[0] == {'coresPerSocket': 2} and patches[1] == {'nestedVirt': True}
+    patches.clear()
+    assert run_module(vm, name='web', cpus=2, cores_per_socket=2, nested_virt=True)['changed'] is False
