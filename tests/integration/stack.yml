@@ -39,7 +39,7 @@
       vates.xo.vm: {name: "{{ item }}", state: absent}
       loop: *test_vms
 
-    # ------------------------------------------------------------------ PR #5: guest agent and IP
+    # ------------------------------------------------------------------ guest agent and IP
     - name: Already running VM with guest tools, wait for its IP
       vates.xo.vm_powerstate: {name: "{{ xo_vm }}", state: running, wait_for_ip: true}
       register: r
@@ -57,7 +57,7 @@
           - "r2 is not changed and r2.ip is match('^10\\.99\\.0\\.')"
           - "r3 is failed and 'with an IP' in r3.msg"
 
-    # ------------------------------------------------------------------ PR #2 + #6: create_vm with boot (async), install
+    # ------------------------------------------------------------------ create_vm with boot (async), install
     - name: VM from ISO, full clone, booted at creation (async task)
       vates.xo.vm:
         name: "{{ vm_a }}"
@@ -136,7 +136,7 @@
           - "r is changed"
           - "vdis.results | map(attribute='objects') | flatten | selectattr('size', 'equalto', 12 * 1024 ** 3) | list | length == 1"
 
-    # ------------------------------------------------------------------ PR #7: settings
+    # ------------------------------------------------------------------ settings
     - name: Settings on a halted VM
       vates.xo.vm: &settings
         name: "{{ vm_b }}"
@@ -185,7 +185,7 @@
         that:
           - "r is failed and 'divide' in r.msg"
 
-    # ------------------------------------------------------------------ PR #8 + #10: power cycling
+    # ------------------------------------------------------------------ power cycling
     - name: Start the VM without OS
       vates.xo.vm_powerstate: {name: "{{ vm_b }}", state: running}
     - name: VM facts
@@ -238,7 +238,7 @@
     - name: Hard stop
       vates.xo.vm_powerstate: {name: "{{ vm_b }}", state: halted, force: true}
 
-    # ------------------------------------------------------------------ PR #10: boot-time settings, cloud-init
+    # ------------------------------------------------------------------ boot-time settings, cloud-init
     - name: Boot-time settings are set before the first start
       vates.xo.vm:
         name: "{{ vm_a }}-boot"
@@ -283,7 +283,7 @@
         that:
           - "r is changed and r.vm.power_state == 'Running'"
 
-    # ------------------------------------------------------------------ PR #2: async error path
+    # ------------------------------------------------------------------ async error path
     - name: Evacuate the only host (followed as a task, has nowhere to go)
       vates.xo.host: {name: "{{ host_name }}", state: disabled, evacuate: true, timeout: 120}
       register: r
@@ -319,7 +319,7 @@
       vates.xo.acl_role: {name: "{{ prefix }}-operators", state: absent}
       when: r is not failed
 
-    # ------------------------------------------------------------------ PR #10: TLS error is a clean failure
+    # ------------------------------------------------------------------ TLS error is a clean failure
     - name: Certificate check on a self-signed XO (HTTPS only)
       when: lookup('env', 'XO_URL') is match('https:')
       block:
