@@ -107,7 +107,8 @@ options:
     choices: [bios, uefi]
   disks:
     description:
-      - Disks at creation, ignored when the VM exists (use M(vates.xo.vm_disk) then).
+      - Disks at creation. Ignored when the VM exists, with a warning for the new disks it does not have. Use
+        M(vates.xo.vm_disk) then.
       - Without O(disks[].userdevice), a new disk is added and template disks are kept.
       - Default templates only describe their disks (for example a 10 GiB system disk), they are created too,
         like in the XO web UI.
@@ -149,8 +150,9 @@ options:
     default: false
   networks:
     description:
-      - Network interfaces at creation, in order from device 0, they replace the template ones. Ignored when the
-        VM exists (use M(vates.xo.vm_nic) then).
+      - Network interfaces at creation, in order from device 0, they replace the template ones.
+      - Ignored when the VM exists, with a warning for the networks it has no interface on. Add or remove
+        interfaces with M(vates.xo.vm_nic).
       - 'Networks are exclusive: without O(networks), the VM is created without any network interface, even when the
         template has some.'
     type: list
@@ -435,7 +437,30 @@ def main():
             xenStoreData=None if p['xenstore_data'] is None else dict((k, str(v)) for k, v in p['xenstore_data'].items()),
         )
 
+    def warn_creation_only(vm):
+        """networks and disks only apply at creation: say what the existing VM lacks instead of ignoring it."""
+        if p['networks']:
+            have = [xo.get('/vifs/' + i)['$network'] for i in vm.get('VIFs', [])]
+            missing = []
+            for n in p['networks']:
+                network = xo.resolve('networks', n['network'])
+                if network in have:
+                    have.remove(network)
+                else:
+                    missing.append(n['network'])
+            if missing:
+                module.warn('networks only applies when the VM is created: it has no interface on %s, add it with '
+                            'vates.xo.vm_nic' % ', '.join(missing))
+        new = [d['name'] for d in p['disks'] or [] if d['userdevice'] is None and d['name']]
+        if new:
+            names = [d.get('name_label') for d in xo.get('/vms/%s/vdis' % vm['id'], fields='name_label')]
+            missing = [n for n in new if n not in names]
+            if missing:
+                module.warn('disks only applies when the VM is created: it has no disk named %s, add it with '
+                            'vates.xo.vm_disk' % ', '.join(missing))
+
     def update(vm):
+        warn_creation_only(vm)
         current = props(vm)
         changes = get_changes(current, settings())
         check_display(vm, changes)

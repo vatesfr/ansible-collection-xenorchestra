@@ -62,6 +62,30 @@ def test_running_vm_memory_is_idempotent(xo_requests, run_module):
     assert r['changed'] is False
 
 
+def test_networks_and_disks_of_an_existing_vm_warn(xo_requests, run_module):
+    """They only apply at creation: an existing VM is left as is, the warning says what it lacks and which module adds it."""
+    objects = {'/vms': [dict(VM, VIFs=['vif0'])], '/vifs/vif0': {'$network': 'lan'},
+               '/networks': [{'id': 'lan', 'name_label': 'LAN'}, {'id': 'hb', 'name_label': 'Heartbeat'}],
+               '/vms/v1/vdis': [{'name_label': 'web-root'}]}
+    calls = []
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        calls.append(method)
+        if path == '/networks':
+            return [o for o in objects[path] if o['name_label'] in query['filter']]
+        return objects[path]
+    xo_requests(request)
+    r = run_module(vm, name='web', networks=[{'network': 'LAN'}, {'network': 'Heartbeat'}],
+                   disks=[{'name': 'web-root', 'size': '10GiB'}, {'name': 'web-data', 'size': '1GiB'}])
+    assert r['changed'] is False and set(calls) == {'GET'}
+    networks, disks = [w['event']['msg'] if isinstance(w, dict) else w for w in r['warnings']]  # 2.19: objects
+    assert 'interface on Heartbeat' in networks and 'vates.xo.vm_nic' in networks and 'LAN' not in networks
+    assert 'disk named web-data' in disks and 'vates.xo.vm_disk' in disks and 'web-root' not in disks
+
+    r = run_module(vm, name='web', networks=[{'network': 'LAN'}], disks=[{'name': 'web-root', 'size': '10GiB'}])
+    assert r['changed'] is False and not r.get('warnings')  # what the VM was created with: no noise on reruns
+
+
 def test_create_from_iso_with_template_disks(xo_requests, run_module):
     posts = []
 
