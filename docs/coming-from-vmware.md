@@ -61,7 +61,7 @@ flowchart LR
 
 | You use | Use instead | Differences |
 |---|---|---|
-| `community.vmware.vmware_guest`, `vmware.vmware.vm` | `vates.xo.vm` | Creation from a template, hardware, disks, NICs and cloud-init in one module; power state is a separate module, like `vmware.vmware` |
+| `community.vmware.vmware_guest`, `vmware.vmware.vm` | `vates.xo.vm` | Creation from a template, hardware, disks, NICs and cloud-init in one module (disks and NICs at creation only, then `vm_disk` and `vm_nic`); power state is a separate module, like `vmware.vmware` |
 | `vmware.vmware.vm_powerstate`, the `state` of `vmware_guest` | `vates.xo.vm_powerstate` | See the state table below |
 | `wait_for_ip_address`, `vmware_guest_tools_wait` | `vates.xo.vm_powerstate` with `wait_for_ip` | Plus `ip_version` and `ip_network` (CIDR) to pick the address |
 | `vmware_guest_snapshot`, `vmware.vmware.vm_snapshot`, `vm_snapshot_revert` | `vates.xo.vm_snapshot` | `state: present / absent / reverted`, snapshots found by name |
@@ -141,7 +141,10 @@ Power states:
   cleanly when the guest tools run (VMware does a hard power off), applies the change and starts it again.
 - **Customization is cloud-init.** Put cloud-init in your templates (cloudbase-init for Windows). The module
   writes `cloud_config` and `network_config` to a config drive read at first boot, and can remove that drive
-  once the VM booted (`destroy_cloud_config_drive`).
+  once the VM booted (`destroy_cloud_config_drive`). On Windows, generalize the template with sysprep and install
+  cloudbase-init in it: there is no per-VM `unattend.xml` like a customization spec. XO writes the drive in the
+  NoCloud (`cidata`) and OpenStack layouts, and a string `cloud_config` goes as is, for example a
+  `#ps1_sysnative` PowerShell script.
 - **Installing from an ISO or PXE** uses a template without disk ("Other install media") with `install_iso` or
   `install_network`, plus `disks`.
 - **Disks and NICs are found by name and network**, not by controller, bus or unit number.

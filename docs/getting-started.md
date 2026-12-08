@@ -146,6 +146,25 @@ What the options do:
 | `cloud_config`, `network_config` | Written to a config drive read by cloud-init at first boot; a dict or a string |
 | `wait_for_ip` | Waits until the guest tools report an address; `ip_network: 10.0.0.0/8` waits for one in that network |
 
+## A static IP address
+
+cloud-init sets it at first boot from `network_config`: XO and XCP-ng do not assign addresses. Recent Debian and
+Ubuntu cloud images name the first Xen interface `enX0` (`ip -br link` in a VM of the template tells):
+
+```yaml
+        network_config:
+          version: 2
+          ethernets:
+            enX0:
+              addresses: [192.168.1.15/24]
+              routes: [{to: default, via: 192.168.1.1}]
+              nameservers: {addresses: [192.168.1.1, 9.9.9.9]}
+```
+
+cloud-init writes it in the guest's own format (netplan, `/etc/network/interfaces.d` with ifupdown...). Wait for
+that address with `ip_network: 192.168.1.15/32` in `vates.xo.vm_powerstate`. To find the interface whatever its
+name, give it a `mac` in `networks` and replace `enX0:` with a name of your choice and `match: {macaddress: ...}`.
+
 ## Change it
 
 Change `cpus: 2` to `cpus: 4` and run again. If the VM can take it live, the module applies it. If it cannot
@@ -157,6 +176,16 @@ first with `vates.xo.vm_powerstate`, or let the module do it:
         name: web01
         cpus: 4
         allow_power_cycling: true      # shut down, apply, start again (power_cycled: true in the result)
+```
+
+`networks` and `disks` of `vates.xo.vm` only apply at creation, the module warns when an existing VM lacks some
+of them. Add interfaces and disks later with their own modules, which find them by network and by name (and
+hot-plug them on a running VM):
+
+```yaml
+    - vates.xo.vm_nic: {vm: web01, network: "{{ item }}"}
+      loop: [Heartbeat, Storage]
+    - vates.xo.vm_disk: {vm: web01, name: web01-logs, size: 5GiB}
 ```
 
 Take a snapshot before a risky change, revert if needed:
