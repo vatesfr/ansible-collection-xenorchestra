@@ -149,7 +149,10 @@ options:
     default: false
   networks:
     description:
-      - Network interfaces at creation, they replace the template ones. Ignored when the VM exists.
+      - Network interfaces at creation, in order from device 0, they replace the template ones. Ignored when the
+        VM exists (use M(vates.xo.vm_nic) then).
+      - 'Networks are exclusive: without O(networks), the VM is created without any network interface, even when the
+        template has some.'
     type: list
     elements: dict
     suboptions:
@@ -371,8 +374,7 @@ def main():
             vdis=vdis or None,
             clone={'fast': True, 'full': False}.get(p['clone_type']),
             install=install_spec(p, xo),
-            vifs=[strip_none(dict(network=xo.resolve('networks', n['network']), mac=normalize_mac(n['mac'])))
-                  for n in p['networks'] or []] or None,
+            vifs=vif_specs(p['networks'], template, xo),
         )
         body = strip_none(body)
         if module.check_mode:
@@ -473,6 +475,20 @@ def template_disks(template, disks):
     given = set(d['userdevice'] for d in disks if d['userdevice'] is not None)
     return [dict(userdevice=str(d['device']), size=d['size'])
             for d in (template.get('template_info') or {}).get('disks', []) if str(d['device']) not in given]
+
+
+def vif_specs(networks, template, xo):
+    """create_vm vifs: the given networks on devices 0..n-1, every other template VIF destroyed.
+
+    The REST create_vm keeps the template VIFs (the JSON-RPC vm.create drops them): a VIF on a device the template
+    uses replaces it, and the template VIFs on the remaining devices get an explicit destroy. Without networks the
+    template VIFs are destroyed too: networks are exclusive, no VIF declared, no VIF on the VM.
+    """
+    vifs = [strip_none(dict(device=str(i), network=xo.resolve('networks', n['network']), mac=normalize_mac(n['mac'])))
+            for i, n in enumerate(networks or [])]
+    devices = set(str(xo.get('/vifs/' + vif_id)['device']) for vif_id in template.get('VIFs') or [])
+    destroys = [dict(device=d, destroy=True) for d in sorted(devices - set(v['device'] for v in vifs))]
+    return vifs + destroys or None
 
 
 def template_has_disk(template, xo):

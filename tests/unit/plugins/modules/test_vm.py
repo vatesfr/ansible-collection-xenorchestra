@@ -37,7 +37,7 @@ def test_create_with_cloud_init(xo_requests, run_module):
     assert json.loads(body['cloud_config'].split('\n', 1)[1]) == {'hostname': 'web'}
     assert json.loads(body['network_config']) == {'version': 2}
     assert body['boot'] is True and body['destroy_cloud_config_vdi'] is True
-    assert 'vifs' not in body
+    assert 'vifs' not in body  # template has no VIF, nothing to destroy
     assert body['vdis'] == [{'userdevice': '0', 'size': 10 * 2 ** 30}]  # described disk created, like the web UI
 
 
@@ -334,3 +334,72 @@ def test_nested_virt_is_read_back_and_patched_apart_from_cores_per_socket(xo_req
     assert r['changed'] and patches[0] == {'coresPerSocket': 2} and patches[1] == {'nestedVirt': True}
     patches.clear()
     assert run_module(vm, name='web', cpus=2, cores_per_socket=2, nested_virt=True)['changed'] is False
+
+
+def test_networks_replace_template_vifs(xo_requests, run_module):
+    posts = []
+    template = dict(TEMPLATE, VIFs=['vif0', 'vif1'])
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        if method == 'POST':
+            posts.append(body)
+            return {'id': 'v1'}
+        if path.startswith('/vifs/'):
+            return {'device': path[-1]}
+        return {'/vms': [], '/vm-templates': [template],
+                '/networks': [{'id': 'n1', 'name_label': 'lan'}]}.get(path, VM)
+    xo_requests(request)
+    r = run_module(vm, name='web', template='Debian 12 Cloud', networks=[{'network': 'lan'}])
+    assert r['changed']
+    assert posts[0]['vifs'] == [{'device': '0', 'network': 'n1'}, {'device': '1', 'destroy': True}]
+
+
+def test_networks_keep_the_device_of_more_nets_than_template_vifs(xo_requests, run_module):
+    posts = []
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        if method == 'POST':
+            posts.append(body)
+            return {'id': 'v1'}
+        if path.startswith('/vifs/'):
+            return {'device': path[-1]}
+        return {'/vms': [], '/vm-templates': [dict(TEMPLATE, VIFs=['vif0'])],
+                '/networks': [{'id': 'n1', 'name_label': 'lan'}]}.get(path, VM)
+    xo_requests(request)
+    run_module(vm, name='web', template='Debian 12 Cloud',
+               networks=[{'network': 'lan'}, {'network': 'lan', 'mac': 'AA-BB-CC-DD-EE-FF'}])
+    # the second network takes device 1 (none on the template), its MAC is passed through
+    assert posts[0]['vifs'] == [{'device': '0', 'network': 'n1'},
+                                {'device': '1', 'network': 'n1', 'mac': 'aa:bb:cc:dd:ee:ff'}]
+
+
+def test_networks_on_a_template_without_vifs(xo_requests, run_module):
+    posts = []
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        if method == 'POST':
+            posts.append(body)
+            return {'id': 'v1'}
+        if path.startswith('/vifs/'):
+            return {'device': path[-1]}
+        return {'/vms': [], '/vm-templates': [TEMPLATE],  # no VIFs at all
+                '/networks': [{'id': 'n1', 'name_label': 'lan'}]}.get(path, VM)
+    xo_requests(request)
+    run_module(vm, name='web', template='Debian 12 Cloud', networks=[{'network': 'lan'}])
+    assert posts[0]['vifs'] == [{'device': '0', 'network': 'n1'}]  # nothing to destroy
+
+
+def test_without_networks_the_template_vifs_are_destroyed(xo_requests, run_module):
+    posts = []
+    template = dict(TEMPLATE, VIFs=['vif0', 'vif1'])
+
+    def request(method, path, query=None, body=None, ok_404=False, read_timeout=None):
+        if method == 'POST':
+            posts.append(body)
+            return {'id': 'v1'}
+        if path.startswith('/vifs/'):
+            return {'device': path[-1]}
+        return {'/vms': [], '/vm-templates': [template]}.get(path, VM)
+    xo_requests(request)
+    run_module(vm, name='web', template='Debian 12 Cloud')  # no networks declared
+    assert posts[0]['vifs'] == [{'device': '0', 'destroy': True}, {'device': '1', 'destroy': True}]
