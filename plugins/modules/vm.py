@@ -180,7 +180,10 @@ options:
     default: false
   destroy_cloud_config_drive:
     description:
-      - Delete the cloud-init config drive once the VM has booted (within 10 minutes). Requires O(boot).
+      - Delete the cloud-init config drive once the guest has read it. Requires O(boot).
+      - XO does it in the background. It waits for the guest agent (10 minutes at most), then 5 more minutes.
+      - With O(cores_per_socket), O(vga), O(videoram), O(xenstore_data) or O(nested_virt) the module starts the VM
+        itself once they are set, then waits the same way and deletes the drive. The task takes 5 to 15 minutes more.
     type: bool
     default: false
 '''
@@ -263,6 +266,7 @@ power_cycled:
 '''
 
 import json
+import time
 
 from ansible_collections.vates.xo.plugins.module_utils.xo import POWER_STATES, XOError, XOModule, changes as get_changes, is_uuid, normalize_mac, size
 
@@ -352,9 +356,6 @@ def main():
         # the guest must boot with these, so the VM is started only once they are set
         boot_settings = [k for k in BOOT_SETTINGS if wanted.get(k) is not None]
         start_later = p['boot'] and bool(boot_settings)
-        if start_later and p['destroy_cloud_config_drive']:
-            raise XOError('destroy_cloud_config_drive needs create_vm to boot the VM, which cannot happen before %s '
-                          'are set: drop destroy_cloud_config_drive or set them later' % ', '.join(boot_settings))
         body = dict(
             name_label=p['name'],
             # default templates have an XO id "<pool>-<uuid>" that create_vm rejects, the XAPI uuid works for all
@@ -390,7 +391,26 @@ def main():
         if start_later:
             xo.action('/vms/%s/actions/start' % vm_id)
             vm = wait_power(vm_id, 'Running')
+            if p['destroy_cloud_config_drive'] and p['cloud_config'] is not None:
+                destroy_config_drive(vm_id)
+                vm = xo.get('/vms/' + vm_id)
         module.exit_json(changed=True, vm=vm, diff=dict(before={}, after=vm))
+
+    def destroy_config_drive(vm_id):
+        """What create_vm does after booting the VM itself: once the guest agent answers (10 minutes at most), wait
+        5 more minutes for cloud-init to read the drive (xen-orchestra#8219), then unplug and destroy it."""
+        xo.wait(lambda: xo.get('/vms/' + vm_id).get('pvDriversDetected'), timeout=600, delay=10)
+        time.sleep(300)
+        try:
+            for vbd in (xo.get('/vbds/' + i) for i in xo.get('/vms/' + vm_id).get('$VBDs', [])):
+                vdi = vbd.get('VDI') and xo.get('/vdis/' + vbd['VDI'], ok_404=True)
+                if vdi and vdi['name_label'] == CONFIG_DRIVE:
+                    if vbd.get('attached'):
+                        xo.action('/vbds/%s/actions/disconnect' % vbd['id'])
+                    xo.request('DELETE', '/vdis/' + vdi['id'])
+        except XOError as e:  # the VM is created and running, do not fail it for its drive
+            module.warn('%s, remove the cloud-init config drive with vates.xo.vm_disk (name: %s, state: absent)'
+                        % (e, CONFIG_DRIVE))
 
     def settings():
         """Desired settings under their props() names, None = not managed."""
@@ -531,6 +551,7 @@ def render_cloud_init(value, header=None):
 
 # settings create_vm does not take and the guest sees at boot
 BOOT_SETTINGS = ('coresPerSocket', 'vga', 'videoram', 'xenStoreData', 'nestedVirt')
+CONFIG_DRIVE = 'XO CloudConfigDrive'  # name_label of the drive XO creates for cloud-init
 
 
 def power_cycle_reasons(vm, changes):
