@@ -6,6 +6,7 @@ import json
 
 import pytest
 
+from ansible.module_utils.common import warnings as ansible_warnings
 from ansible.module_utils.testing import patch_module_args
 from ansible_collections.vates.xo.plugins.module_utils import xo as xo_utils
 
@@ -33,6 +34,7 @@ def run_module(capsys):
         args = dict(url='https://xo.test', username='admin', password='admin', **args)
         if check_mode:
             args['_ansible_check_mode'] = True
+        ansible_warnings._global_warnings.clear()  # one process per task in real runs
         with patch_module_args(args), pytest.raises(SystemExit):
             module.main()
         return json.loads(capsys.readouterr().out)
