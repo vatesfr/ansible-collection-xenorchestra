@@ -239,13 +239,49 @@ def test_boot_time_settings_are_set_before_the_first_start(xo_requests, run_modu
     assert 'boot' not in calls[[c[1] for c in calls].index('/pools/pool1/actions/create_vm')][2]
 
 
-def test_boot_time_settings_and_drive_cleanup_conflict(xo_requests, run_module):
+def test_boot_time_settings_with_drive_cleanup(xo_requests, run_module):
+    """The module starts the VM itself, so it deletes the drive as create_vm would, once the guest agent answers."""
     request, calls = create_xo()
-    xo_requests(request)
+    objects = {'/vbds/b0': {'id': 'b0', 'VDI': 'root', 'attached': True},
+               '/vbds/b1': {'id': 'b1', 'VDI': 'drive', 'attached': True},
+               '/vdis/root': {'id': 'root', 'name_label': 'web-root'},
+               '/vdis/drive': {'id': 'drive', 'name_label': 'XO CloudConfigDrive'}}
+
+    def with_drive(method, path, *args, **kwargs):
+        result = request(method, path, *args, **kwargs)
+        if path == '/vms/v1' and method == 'GET':
+            return dict(result, **{'$VBDs': ['b0', 'b1'], 'pvDriversDetected': result['power_state'] == 'Running'})
+        return objects.get(path, result)
+    xo_requests(with_drive)
     r = run_module(vm, name='web', template='Debian 12 Cloud', cloud_config='#cloud-config\n', boot=True,
                    destroy_cloud_config_drive=True, xenstore_data={'role': 'web'})
-    assert r['failed'] and 'destroy_cloud_config_drive' in r['msg']
-    assert not [c for c in calls if c[0] != 'GET']
+    assert r['changed'] and not r.get('warnings')
+    writes = [(m, path) for m, path, body in calls if m != 'GET']
+    assert writes == [('POST', '/pools/pool1/actions/create_vm'), ('PATCH', '/vms/v1'), ('POST', '/vms/v1/actions/start'),
+                      ('POST', '/vbds/b1/actions/disconnect'), ('DELETE', '/vdis/drive')]
+
+
+def test_drive_cleanup_failure_only_warns(xo_requests, run_module):
+    """The VM is created and running: a drive XAPI will not unplug (no PV drivers) is a warning, not a failure."""
+    request, calls = create_xo()
+
+    def refused(method, path, *args, **kwargs):
+        if path.endswith('/disconnect'):
+            raise vm.XOError('VBD unplug refused')
+        if path == '/vbds/b1':
+            return {'id': 'b1', 'VDI': 'drive', 'attached': True}
+        if path == '/vdis/drive':
+            return {'id': 'drive', 'name_label': 'XO CloudConfigDrive'}
+        result = request(method, path, *args, **kwargs)
+        if path == '/vms/v1' and method == 'GET':
+            return dict(result, **{'$VBDs': ['b1'], 'pvDriversDetected': True})
+        return result
+    xo_requests(refused)
+    r = run_module(vm, name='web', template='Debian 12 Cloud', cloud_config='#cloud-config\n', boot=True,
+                   destroy_cloud_config_drive=True, xenstore_data={'role': 'web'})
+    warning = r['warnings'][0]
+    assert r['changed'] and 'vates.xo.vm_disk' in (warning['event']['msg'] if isinstance(warning, dict) else warning)
+    assert not [c for c in calls if c[0] == 'DELETE']
 
 
 def test_settings_are_validated_before_creating(xo_requests, run_module):
