@@ -90,7 +90,7 @@ def test_tls_errors_become_xo_errors():
     import xenorchestra_client
     xo = XOClient.__new__(XOClient)
     xo.timeout = 5
-    xo.api = FakeApi(xenorchestra_client.exceptions.ApiException(status=0, reason='CERTIFICATE_VERIFY_FAILED'))
+    xo.api = FakeApi(xenorchestra_client.ApiException(status=0, reason='CERTIFICATE_VERIFY_FAILED'))
     with pytest.raises(XOError) as e:
         xo.request('GET', '/vms')
     assert 'CERTIFICATE_VERIFY_FAILED' in str(e.value)

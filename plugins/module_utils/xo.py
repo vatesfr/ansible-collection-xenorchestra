@@ -17,12 +17,7 @@ from ansible.module_utils.common.text.formatters import human_to_bytes
 
 try:
     import urllib3
-    import warnings
-
-    with warnings.catch_warnings():
-        # the SDK generated for XO 6.11 declares some plugin model fields twice, pydantic warns at import
-        warnings.simplefilter('ignore', UserWarning)
-        import xenorchestra_client
+    import xenorchestra_client
 
     SDK_IMPORT_ERROR = None
 except ImportError:
@@ -59,7 +54,7 @@ class XOClient:
 
     def __init__(self, url, token=None, username=None, password=None, validate_certs=True, timeout=300):
         if SDK_IMPORT_ERROR:
-            raise XOError('xenorchestra-python-sdk is required')
+            raise XOError('xenorchestra-generated-sdk is required')
         if bool(token) == bool(username):
             raise XOError('set either token or username/password')
         url = url.rstrip('/')
@@ -94,7 +89,7 @@ class XOClient:
             if isinstance(e, urllib3.exceptions.ReadTimeoutError) or isinstance(reason, urllib3.exceptions.ReadTimeoutError):
                 raise XOTimeout('%s %s: no answer within %ss' % (method, path, read_timeout or self.timeout))
             raise XOError('%s %s: %s' % (method, path, reason))
-        except xenorchestra_client.exceptions.ApiException as e:  # the SDK wraps TLS errors
+        except xenorchestra_client.ApiException as e:  # the SDK wraps TLS errors
             raise XOError('%s %s: %s' % (method, path, e.reason or e))
         if resp.status == 404 and ok_404:
             return None
@@ -270,7 +265,7 @@ class XOModule(AnsibleModule):
         kwargs['required_one_of'] = kwargs.get('required_one_of', []) + [('token', 'username')]
         super(XOModule, self).__init__(spec, **kwargs)
         if SDK_IMPORT_ERROR:
-            self.fail_json(msg=missing_required_lib('xenorchestra-python-sdk'), exception=SDK_IMPORT_ERROR)
+            self.fail_json(msg=missing_required_lib('xenorchestra-generated-sdk'), exception=SDK_IMPORT_ERROR)
         self.xo = XOClient(**{k: self.params[k] for k in XO_ARGUMENT_SPEC})
 
     def run(self, func):

@@ -42,7 +42,7 @@ also work with REST API 0.41. Ansible 2.16 or later and Python 3.10 or later on 
 
 ```sh
 ansible-galaxy collection install git+https://github.com/vatesfr/ansible-collection-xenorchestra.git
-pip install -r requirements.txt   # the XO Python SDK, not on PyPI yet, pinned to its XO 6.11 version
+pip install -r requirements.txt   # the generated XO Python SDK (xenorchestra-generated-sdk on PyPI)
 ```
 
 ## Use

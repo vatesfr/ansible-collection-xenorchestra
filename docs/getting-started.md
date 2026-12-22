@@ -31,8 +31,8 @@ flowchart LR
 
 ```sh
 ansible-galaxy collection install git+https://github.com/vatesfr/ansible-collection-xenorchestra.git
-# the generated XO Python SDK is not on PyPI yet: install it in the Python that runs Ansible
-python3 -m pip install "xenorchestra-python-sdk @ git+https://github.com/vatesfr/xenorchestra-generated-sdk.git#subdirectory=sdk/python"
+# the generated XO Python SDK: install it in the Python that runs Ansible
+python3 -m pip install xenorchestra-generated-sdk
 ```
 
 `ansible --version` shows which Python runs Ansible (`python version` line).

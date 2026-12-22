@@ -1,3 +1,2 @@
-# ponytail: not on PyPI yet, install from git until a python-v* tag is released;
-# pinned to the SDK generated for XO 6.11 (REST API 0.43.1)
-xenorchestra-python-sdk @ git+https://github.com/vatesfr/xenorchestra-generated-sdk.git@da832449#subdirectory=sdk/python
+# 0.2.0: models load on first use, so importing the SDK takes 0.01 s and no pydantic warning
+xenorchestra-generated-sdk>=0.2.0

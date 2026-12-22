@@ -40,7 +40,7 @@ options:
     type: int
     default: 300
 requirements:
-  - xenorchestra-python-sdk
+  - xenorchestra-generated-sdk
 notes:
   - "Modules talk to the XO REST API from the controller, run them with C(delegate_to: localhost) or on C(hosts: localhost)."
   - Use C(module_defaults) with C(group/vates.xo.xo) to set the connection options once.
